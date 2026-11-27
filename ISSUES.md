@@ -5,6 +5,31 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
+- **High** — GPUI app: HTML mail with a `<link rel=stylesheet>` in its `<head>` (Google
+  Fonts and similar) renders blank. `MailNet` drops refused requests without ever calling the
+  handler, and Blitz treats head stylesheets as render-blocking, so `resolve` returns early
+  forever and the body lays out 1px tall. A failed fetch after "Load images" does the same.
+  Fix: answer every request, with empty bytes when refused or failed. About 20% of recent
+  HTML mail (83 of 400 sampled), e.g. AMC order confirmations. `crates/flint-html/src/lib.rs`.
+- **High** — GPUI app: HTML mail whose first line mentions XHTML (an XHTML or HTML 4 doctype
+  with `xmlns="http://www.w3.org/1999/xhtml"` on the same line), or whose root `<html>`
+  declares that namespace, is sniffed by `HtmlDocument::from_html` and parsed as XML. Any
+  unclosed `<img>`/`<br>` then swallows the rest of the mail as its children; a hidden
+  tracking pixel at the top hides everything. Mail is text/html, so it should always go
+  through html5ever (a leading `<!---->` defeats the sniff). 34 of 400 sampled, e.g. Guitar
+  World. `crates/flint-html/src/lib.rs`.
+- **High** — GPUI app: `MailDocument::height` measures the root box, so mail that sets
+  `html, body { height: 100% }` is as tall as the 1px first-pass viewport and its content is
+  cut off. Measure the scroll height (`scrollable_overflow_rect.bottom`) instead. Hidden
+  behind the XHTML bug in the Guitar World mail. `crates/flint-html/src/lib.rs`.
+- **Medium** — GPUI app: mail that colors some backgrounds but not its text renders light
+  on light. The app stylesheet sets `body { color: #cccccc }` for dark mode, so a box the
+  sender gave `background: #f9f9f9` (and no text color) shows pale gray text on near-white,
+  e.g. the SWElist daily email. Either render such mail on its own light ground or adapt its
+  colors for dark mode (Spark does the latter). `crates/flint/src/views/mailview.rs`.
+- **Low** — GPUI app: the blank AMC and Guitar World mails showed no "Images hidden · Load
+  images" bar even though their renders report blocked images. Not yet explained; recheck
+  once the blank-render bugs are fixed. `crates/flint/src/views/thread.rs`.
 - **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
   toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts
