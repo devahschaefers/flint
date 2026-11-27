@@ -740,6 +740,16 @@ mod tests {
     }
 
     #[test]
+    fn a_table_height_is_a_minimum() {
+        let html = "<style>html, body { height: 100%; margin: 0 }</style>\
+            <table height='100%' width='100%'><tr><td><div style='height:400px'>tall</div></td></tr></table>\
+            <table style='height:50px'><tr><td><div style='height:120px'>taller than its table</div></td></tr></table>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(41, html.into(), opts()).unwrap();
+        assert!(painted.height >= 520.0, "{}", painted.height);
+    }
+
+    #[test]
     fn data_urls() {
         assert_eq!(decode_data_url("data:text/plain;base64,aGk=").unwrap(), b"hi");
         assert_eq!(decode_data_url("data:,a%20b").unwrap(), b"a b");

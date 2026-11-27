@@ -224,6 +224,18 @@ pub(crate) fn build_table_context(
 
     let mut style = table_taffy_style(&stylo_styles, wm);
     style.item_is_table = true;
+    // [flint] A table's `height` is a minimum: the table grows to fit its rows
+    // (CSS 2.1 §17.5.3). As a fixed size, `height: 100%` against a short
+    // containing block cut the table off and hid everything in it.
+    if !style.size.height.is_auto() {
+        if style.min_size.height.is_auto() {
+            // SAFETY: both wrap a CompactLength; a height is a length,
+            // percentage or calc(), all valid as a min-height
+            style.min_size.height =
+                unsafe { taffy::LengthPercentageAuto::from_raw(style.size.height.into_raw()) };
+        }
+        style.size.height = taffy::Dimension::auto();
+    }
     // Use `dense` row-flow so that each cell scans the row from its
     // leftmost column for the first free track. Without `dense`,
     // `place_definite_secondary_axis_item` keeps a per-item secondary

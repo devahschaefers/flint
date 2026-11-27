@@ -17,3 +17,8 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
    everything in it got no layout at all. It is now laid out as its own anonymous cell,
    in an anonymous row unless its parent is a row (CSS 2.1 §17.2.1), keeping its own sizes
    and margins.
+2. **Table height is a minimum** (`src/layout/table.rs`, `build_table_context`). A table's
+   `height` was a fixed size, so `height: 100%` against a short containing block (mail sets
+   `html, body { height: 100% }`, and the body is first laid out in a 1px viewport) cut the
+   table off and everything in it was clipped away. It is now the table's min-height, as
+   in CSS 2.1 §17.5.3.
