@@ -8,7 +8,8 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Medium** — HTML mail, layout differences from browsers still seen in the render
   corpus (`crates/flint-html/examples/corpus.rs`, Chromium reference `dev/reference.mjs`).
   On the 3,039-message sample, 72 heights differ from Chromium's by more than 10% and 13 by
-  more than half, with images stood in by sized placeholders. Known causes, by corpus id:
+  more than half, with images stood in by sized placeholders; a final side-by-side review
+  of 80 random messages rated 51 good, 25 minor, 4 bad. Known causes, by corpus id:
   - Real anonymous table boxes are missing. Consecutive non-cell boxes in a row are
     approximated (blocks stack, inline-level ones stay side by side), so `td { display:
     inline-block }` card grids don't wrap (6410931e15fcd80b, fe6920e0f862d850), and table
@@ -23,10 +24,17 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
     line (shrink-to-fit doesn't treat it as compressible) (f91b6347807ecb9b).
     `vendor/blitz-dom/src/layout/inline/layout.rs`.
   - The legacy `background` attribute (a background image on `table`/`td`/`body`) isn't
-    mapped (66d13d2d9c5a6eee, 8778cb96543d13f1, f799c7be29eb29c5).
+    mapped, so listing and hero photos set that way are missing (66d13d2d9c5a6eee,
+    8778cb96543d13f1, f799c7be29eb29c5, dcadc218a1ede8a3, cdc9f214ea30d26f).
     `vendor/blitz-dom/src/stylo/presentational_hints.rs`.
-  - `border-radius` doesn't clip images (round avatars come out square); SVG backgrounds
-    don't repeat. blitz-paint.
+  - `border-radius` doesn't clip images (round avatars come out square: 819a699139a3b33e,
+    990f7874600a02a0); SVG backgrounds don't repeat. blitz-paint.
+  - Colour emoji render as monochrome glyphs on Linux (a font-fallback order question;
+    unchecked on the Mac) (990f7874600a02a0, 4437d06b2e4bf7f4).
+  - Some templates come out with about twice the side padding and narrower two-column
+    bands than in Chromium (one template: 017/035 of the final review; also 013), and a
+    `margin: 0 auto` card holding a `min-width` `<center>` sits off-centre
+    (cba384e877676f1f). Not yet diagnosed.
   - Long inline text with padding and a background (a highlighted run that wraps) still has
     no horizontal padding; only short ones (buttons, pills) are drawn as boxes
     (`crates/flint-html/src/boxes.rs`). Short padded spans inside text can push their line
@@ -43,15 +51,20 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   and tests match browsers; on the Mac the real fonts are used and nothing is added. Not
   yet checked on a Mac.
 - **Low** — HTML mail: mail shown on paper is laid out twice (the dark look first, to check
-  it), so the two tallest mails in the sample (43,000 and 72,000 px) take just over 1 s.
+  it), so the tallest mails (43,000 and 72,000 px; 4 of the full corpus) take just over 1 s.
   `crates/flint-html/src/lib.rs`.
 - **Low** — HTML mail: images designed for a light page (a dark logo on a transparent
   background) can sit on the dark ground in mail that otherwise reads fine in the dark
   look; the contrast check only sees text. Needs an image check once images load.
+- **Low** — HTML mail: in the dark look, the app stylesheet's heading sizes also apply to mail
+  that styles itself dark, so an unstyled `<h1>` in a sender's dark design is body-sized
+  (bf433d3dbf9159ed). `crates/flint-html/src/lib.rs` `APP_STYLESHEET`.
 - **Low** — HTML mail: the render corpus's Chromium reference shows a broken-image box for
   `cid:` images (inline attachments) where Flint shows nothing (k2 group in review 3), and
   shrinks `width:100%` images in shrink-to-fit boxes to the 2x2 placeholder
-  (a9fda75881b22fd6); both are reference artifacts, not Flint defects.
+  (a9fda75881b22fd6); an image chosen from `srcset` gets the default square placeholder
+  instead of its sized one (5c7bebb9b0f05fa6). All are reference artifacts, not Flint
+  defects.
 - **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
   toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts
