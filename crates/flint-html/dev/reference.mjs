@@ -32,6 +32,8 @@ if (!idsFile || !outDir) {
 const width = Number(widthArg || 700);
 const jobs = Number(jobsArg || 6);
 const MAX_HEIGHT = 20000;
+// Initial viewport height: scrollHeight never reports less than it
+const VH = Number(process.env.FLINT_REFERENCE_VH || 100);
 fs.mkdirSync(outDir, { recursive: true });
 const ids = fs.readFileSync(idsFile, "utf8").split(/\s+/).filter(Boolean);
 
@@ -50,7 +52,7 @@ const browser = await chromium.launch({
   args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=127.0.0.1:9", "--disable-background-networking"],
 });
 const context = await browser.newContext({
-  viewport: { width, height: 100 },
+  viewport: { width, height: VH },
   deviceScaleFactor: 1,
   javaScriptEnabled: false,
   colorScheme: "light",
@@ -79,7 +81,7 @@ async function worker() {
       const w = Math.min(Math.max(size.w, width), 4000);
       await page.setViewportSize({ width, height: h });
       await page.screenshot({ path: out, clip: { x: 0, y: 0, width: w, height: h }, timeout: 30000 });
-      await page.setViewportSize({ width, height: 100 });
+      await page.setViewportSize({ width, height: VH });
       console.log(JSON.stringify({ id, width: size.w, height: size.h, ms: Date.now() - t }));
     } catch (e) {
       console.log(JSON.stringify({ id, error: String(e).slice(0, 200) }));

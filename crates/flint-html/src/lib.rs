@@ -11,9 +11,11 @@
 //! refused (tracking pixels, remote images, remote stylesheets and fonts).
 
 pub mod audit;
+mod fonts;
+pub mod quirks;
 
 use anyhow::Result;
-use blitz_dom::{BaseDocument, DocumentConfig, NodeId, UserAgentStylesheet};
+use blitz_dom::{BaseDocument, DocumentConfig, LineHeightQuirk, NodeId, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -239,11 +241,17 @@ impl MailDocument {
     /// paper (browser defaults, light scheme)
     fn build(html: &str, opts: &RenderOptions, paper: bool) -> MailDocument {
         let net = Arc::new(MailNet { fetch: opts.fetch.clone(), blocked: AtomicUsize::new(0) });
+        let mode = quirks::mode(html.strip_prefix(HTML_PREFIX).unwrap_or(html));
         let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet()];
         if !paper {
             ua_stylesheets.push(UserAgentStylesheet::parse(APP_STYLESHEET));
+        } else if mode == quirks::Mode::Quirks {
+            // Shown as designed: as a browser shows it, quirks included. The
+            // dark look sets its own text styles and spacing instead.
+            ua_stylesheets.push(UserAgentStylesheet::parse(quirks::QUIRKS_STYLESHEET));
         }
         let config = DocumentConfig {
+            font_ctx: Some(fonts::context()),
             viewport: Some(viewport(opts.width, 1.0, opts.scale, !paper)),
             ua_stylesheets,
             net_provider: Some(net.clone() as Arc<dyn NetProvider>),
@@ -252,6 +260,11 @@ impl MailDocument {
         };
         let mut doc = HtmlDocument::from_html(html, config);
         let base: &mut BaseDocument = &mut doc;
+        base.set_line_height_quirk(match mode {
+            quirks::Mode::NoQuirks => LineHeightQuirk::Off,
+            quirks::Mode::LimitedQuirks => LineHeightQuirk::ReplacedOnly,
+            quirks::Mode::Quirks => LineHeightQuirk::NoDirectText,
+        });
         base.handle_messages();
         base.resolve(0.0);
         let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, paper };
@@ -480,10 +493,12 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
 /// `<html>`) and parses that as XML, where an unclosed `<img>` or `<br>`
 /// swallows the rest of the mail. The sniff only looks at how the text
 /// starts, so a leading empty comment sends everything through html5ever.
+const HTML_PREFIX: &str = "<!---->";
+
 fn as_html(html: &str) -> String {
     let html = html.trim_start_matches('\u{feff}');
     let mut out = String::with_capacity(html.len() + 7);
-    out.push_str("<!---->");
+    out.push_str(HTML_PREFIX);
     out.push_str(html);
     out
 }
@@ -792,6 +807,39 @@ mod tests {
         let worker = HtmlWorker::spawn();
         let painted = worker.render(43, html, opts()).unwrap();
         assert!(painted.height < 700.0, "{}", painted.height);
+    }
+
+    const GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+
+    fn original() -> RenderOptions {
+        RenderOptions { appearance: Appearance::Original, ..opts() }
+    }
+
+    #[test]
+    fn images_alone_in_cells_leave_no_gap_outside_standards_mode() {
+        let cells = format!("<table cellpadding=0 cellspacing=0><tr><td><img src='{GIF}' width=100 height=50></td></tr><tr><td><img src='{GIF}' width=100 height=50></td></tr></table>");
+        let limited = format!("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"><body style='margin:0'>{cells}");
+        let standards = format!("<!DOCTYPE html><body style='margin:0'>{cells}");
+        let worker = HtmlWorker::spawn();
+        assert_eq!(worker.render(50, limited, original()).unwrap().height, 100.0);
+        assert!(worker.render(51, standards, original()).unwrap().height > 100.0, "standards mode keeps the strut");
+    }
+
+    #[test]
+    fn quirks_mode_keeps_lines_of_nbsp_and_br() {
+        let html = "<div>one</div><div>&nbsp;</div><div>two</div><div><br></div><div>three</div>";
+        let worker = HtmlWorker::spawn();
+        let five_lines = worker.render(52, html.into(), original()).unwrap().height;
+        let three = worker.render(53, "<div>one</div><div>two</div><div>three</div>".into(), original()).unwrap().height;
+        assert!(five_lines > three * 1.5, "{five_lines} vs {three}");
+    }
+
+    #[test]
+    fn quirks_mode_drops_default_margins_at_the_top_of_body() {
+        let worker = HtmlWorker::spawn();
+        let quirks = worker.render(54, "<p style='height:20px'>x</p>".into(), original()).unwrap().height;
+        let standards = worker.render(55, "<!DOCTYPE html><p style='height:20px'>x</p>".into(), original()).unwrap().height;
+        assert_eq!(standards - quirks, 8.0, "the p's 16px top margin gives way to body's 8px");
     }
 
     #[test]

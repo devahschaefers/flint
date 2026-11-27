@@ -2204,6 +2204,7 @@ dependencies = [
  "blitz-traits",
  "image",
  "log",
+ "parley",
  "serde_json",
  "stylo",
 ]
