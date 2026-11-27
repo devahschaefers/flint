@@ -730,6 +730,16 @@ mod tests {
     }
 
     #[test]
+    fn block_boxes_inside_table_rows_are_laid_out() {
+        // A classic mail template: the content cell is made a centered block
+        let html = "<style>td.c { display: block; max-width: 300px; margin: 0 auto }</style>\
+            <table width='100%'><tr><td></td><td class='c'><div style='height:300px'>content</div></td><td></td></tr></table>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(40, html.into(), opts()).unwrap();
+        assert!(painted.height >= 300.0, "{}", painted.height);
+    }
+
+    #[test]
     fn data_urls() {
         assert_eq!(decode_data_url("data:text/plain;base64,aGk=").unwrap(), b"hi");
         assert_eq!(decode_data_url("data:,a%20b").unwrap(), b"a b");
