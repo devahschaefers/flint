@@ -19,9 +19,9 @@ log = "0.4"
 [patch.crates-io]
 # Blitz with Flint's fixes, each a commit on the `flint` branch (see FLINT_PATCHES.md
 # there). All Blitz crates come from that commit so they share one blitz-traits.
-blitz-dom = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
-blitz-html = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
-blitz-paint = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
-blitz-traits = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
-stylo_taffy = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
-debug_timer = { git = "https://github.com/devahschaefers/blitz", rev = "841b49920cdd8f5bcdb9daf42a4ae77de16bdfe5" }
+blitz-dom = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+blitz-html = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+blitz-paint = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+blitz-traits = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+stylo_taffy = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+debug_timer = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
