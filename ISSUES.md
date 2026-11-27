@@ -8,25 +8,27 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Medium** — HTML mail, layout differences from browsers still seen in the render
   corpus (`crates/flint-html/examples/corpus.rs`, Chromium reference `dev/reference.mjs`).
   On the 3,039-message sample, 72 heights differ from Chromium's by more than 10% and 13 by
-  more than half, with images stood in by sized placeholders; a final side-by-side review
+  more than half, with images stood in by sized placeholders. Blitz fixes live on the
+  `flint` branch of github.com/devahschaefers/blitz (one commit each, FLINT_PATCHES.md),
+  pinned in the workspace `Cargo.toml`. A final side-by-side review
   of 80 random messages rated 51 good, 25 minor, 4 bad. Known causes, by corpus id:
   - Real anonymous table boxes are missing. Consecutive non-cell boxes in a row are
     approximated (blocks stack, inline-level ones stay side by side), so `td { display:
     inline-block }` card grids don't wrap (6410931e15fcd80b, fe6920e0f862d850), and table
     rows outside a table (`table { display: block }`) sit side by side (7c9f94405d3a3fbd,
     f6e0330ea675ab54).
-    `vendor/blitz-dom/src/layout/table.rs`, `construct.rs`.
+    `blitz-dom src/layout/table.rs`, `construct.rs`.
   - A first-row `colspan` cell in a fixed-layout table gives its width to one column, and
     a column only colspan cells cover keeps a share of the width (Chromium merges it)
     (1e5f3e67c4fd2ecb; 1e189a41f75faa68, 66aebb2463ca8bee, 92370b32215115e0).
-    `vendor/blitz-dom/src/layout/table.rs`.
+    `blitz-dom src/layout/table.rs`.
   - A percentage-width image inside an inline-block or float makes the box as wide as the
     line (shrink-to-fit doesn't treat it as compressible) (f91b6347807ecb9b).
-    `vendor/blitz-dom/src/layout/inline/layout.rs`.
+    `blitz-dom src/layout/inline/layout.rs`.
   - The legacy `background` attribute (a background image on `table`/`td`/`body`) isn't
     mapped, so listing and hero photos set that way are missing (66d13d2d9c5a6eee,
     8778cb96543d13f1, f799c7be29eb29c5, dcadc218a1ede8a3, cdc9f214ea30d26f).
-    `vendor/blitz-dom/src/stylo/presentational_hints.rs`.
+    `blitz-dom src/stylo/presentational_hints.rs`.
   - `border-radius` doesn't clip images (round avatars come out square: 819a699139a3b33e,
     990f7874600a02a0); SVG backgrounds don't repeat. blitz-paint.
   - Colour emoji render as monochrome glyphs on Linux (a font-fallback order question;
@@ -42,7 +44,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   - Collapsed borders: two neighbouring cells that both set a border on their shared edge
     show it twice (no conflict resolution).
   - A percentage `height` on an image inside a cell resolves against the cell (browsers
-    treat it as auto, ca5f48ca1c59e9c3). `vendor/blitz-dom/src/layout/replaced.rs`.
+    treat it as auto, ca5f48ca1c59e9c3). `blitz-dom src/layout/replaced.rs`.
   - Long URLs break right after `https://`; browsers move the URL to the next line (Parley).
   - An image that fails to load shows nothing in place of its alt text.
 - **Low** — HTML mail: Linux-only stand-ins. Off the Mac, missing mail fonts (Arial,
