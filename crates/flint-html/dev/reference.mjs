@@ -7,8 +7,10 @@
 //   npx --prefix ~/.cache/flint-reference playwright-core install chromium-headless-shell
 // (or set FLINT_REFERENCE_MODULES to another prefix). Reads mail from $FLINT_CORPUS/html.
 //
-// Nothing leaves the machine: scripts are off, every request except data: URLs is
-// aborted before it is sent, and DNS resolves nowhere. Each message is laid out at
+// Nothing leaves the machine: scripts are off, DNS resolves nowhere, image requests are
+// answered with a local gray SVG placeholder sized by the requesting <img>'s width and
+// height attributes (else 2x2), exactly as the Blitz harness (examples/corpus.rs) does,
+// and every other request except data: URLs is aborted before it is sent. Each message is laid out at
 // `width` CSS px on a white page in the light scheme (how its sender saw it), and saved
 // as a full-page PNG <out-dir>/<id>.png plus one JSON line per id on stdout.
 import fs from "node:fs";
@@ -63,15 +65,50 @@ await context.route("**/*", (route) => {
   return route.abort();
 });
 
+const svg = ([w, h]) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#d0d0d0"/></svg>`;
+
+// The same rule as corpus.rs image_sizes: <img> tags with whole-number width and height
+function imageSizes(html) {
+  const out = new Map();
+  for (const tag of html.match(/<img\b[^>]*>/gi) || []) {
+    const attr = (name) => {
+      const m = tag.match(new RegExp(`[\\s"']${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
+      return m ? (m[2] ?? m[3] ?? m[4]).replace(/&amp;/g, "&") : undefined;
+    };
+    const num = (v) => {
+      const n = v === undefined ? NaN : Math.round(Number(v.trim().replace(/px$/, "")));
+      return Number.isInteger(n) && n > 0 && n < 5000 ? n : undefined;
+    };
+    const src = attr("src"), w = num(attr("width")), h = num(attr("height"));
+    if (src && w && h) {
+      out.set(src, [w, h]);
+      try { out.set(new URL(src).href, [w, h]); } catch {}
+    }
+  }
+  return out;
+}
+
 let next = 0;
 async function worker() {
   const page = await context.newPage();
+  // Per page, so concurrent messages don't share image sizes
+  let sizes = new Map();
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    if (request.url().startsWith("data:")) return route.continue();
+    if (request.resourceType() === "image") {
+      return route.fulfill({ status: 200, contentType: "image/svg+xml", body: svg(sizes.get(request.url()) || [2, 2]) });
+    }
+    return route.abort();
+  });
   while (next < ids.length) {
     const id = ids[next++];
     const out = path.join(outDir, `${id}.png`);
     const t = Date.now();
     try {
       const html = fs.readFileSync(path.join(corpus, "html", `${id}.html`), "utf8");
+      sizes = imageSizes(html);
       await page.setContent(html, { waitUntil: "load", timeout: 15000 });
       const size = await page.evaluate(() => {
         const d = document.documentElement;

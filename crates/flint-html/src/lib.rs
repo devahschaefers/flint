@@ -842,6 +842,72 @@ mod tests {
         assert_eq!(standards - quirks, 8.0, "the p's 16px top margin gives way to body's 8px");
     }
 
+    /// The straight color of the painted pixel at (x, y) CSS px (scale 1)
+    fn pixel(p: &Painted, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * p.pixel_width + x) * 4) as usize;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    }
+
+    #[test]
+    fn legacy_colors_parse_as_browsers_do() {
+        let html = "<body style='margin:0'><table cellpadding=0 cellspacing=0 width=400>\
+            <tr><td bgcolor='#fff' height=20></td></tr><tr><td bgcolor='0046be' height=20></td></tr>\
+            <tr><td bgcolor='red' height=20></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(60, html.into(), original()).unwrap();
+        assert_eq!(pixel(&p, 10, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(&p, 10, 30), [0x00, 0x46, 0xbe, 255]);
+        assert_eq!(pixel(&p, 10, 50), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn centered_tables_are_centered() {
+        let html = "<body style='margin:0'><table align=center width=200 bgcolor=#000000><tr><td height=20></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(61, html.into(), original()).unwrap();
+        assert_eq!(pixel(&p, 5, 10)[3], 0, "left of the table is empty");
+        assert_eq!(pixel(&p, 200, 10), [0, 0, 0, 255], "the middle is the table");
+    }
+
+    #[test]
+    fn a_cell_height_is_a_minimum() {
+        let html = "<body style='margin:0'><table cellpadding=0 cellspacing=0><tr><td height=24><div style='height:100px'>x</div></td></tr>\
+            <tr><td style='height:24px'>next</td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        assert!(worker.render(62, html.into(), original()).unwrap().height >= 124.0);
+    }
+
+    #[test]
+    fn image_attributes_give_an_aspect_ratio() {
+        // Not loaded (no fetcher): the attributes' shape; loaded: the image's own
+        let html = format!("<body style='margin:0'><div style='width:300px'>\
+            <img src='https://x.example/a.png' width=600 height=200 style='display:block;width:100%;height:auto'>\
+            <img src='{GIF}' width=600 height=200 style='display:block;width:100%;height:auto'></div></body>");
+        let worker = HtmlWorker::spawn();
+        assert_eq!(worker.render(63, html, original()).unwrap().height, 100.0 + 300.0);
+    }
+
+    #[test]
+    fn collapsed_tables_keep_single_side_cell_borders() {
+        let html = "<body style='margin:0'><table style='border-collapse:collapse' cellpadding=0 width=200>\
+            <tr><td style='border-bottom:4px solid #0000ff;height:20px'></td></tr><tr><td style='height:20px'></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(64, html.into(), original()).unwrap();
+        assert_eq!(pixel(&p, 50, 22), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn overfull_percentage_columns_share_the_table() {
+        // Two-up columns that each ask for 100% (and a max-width cells ignore)
+        let html = "<body style='margin:0'><table width=600 cellpadding=0 cellspacing=0 style='table-layout:fixed'><tr>\
+            <td style='width:100%;max-width:100px'><div style='height:10px;background:#ff0000'></div></td>\
+            <td style='width:100%'><div style='height:10px;background:#00ff00'></div></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(65, html.into(), original()).unwrap();
+        assert_eq!(pixel(&p, 250, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&p, 350, 5), [0, 255, 0, 255]);
+    }
+
     #[test]
     fn data_urls() {
         assert_eq!(decode_data_url("data:text/plain;base64,aGk=").unwrap(), b"hi");

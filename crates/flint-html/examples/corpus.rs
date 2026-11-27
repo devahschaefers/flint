@@ -24,9 +24,15 @@
 //! no app styling on a white page, as the sender designed it, which is what
 //! a browser reference shows and what tells intended-invisible text apart.
 //!
+//! Images: mail is shown with its remote images loaded, but nothing may be
+//! fetched here. Every http(s) request is answered with the same small gray
+//! placeholder PNG instead (dev/reference.mjs does the same for Chromium), so
+//! images take up space by their attributes and CSS the way they do in a
+//! browser, and both engines lay out the same thing.
+//!
 //! Flags: panic, timeout, error, blank, slow, oversized, low_contrast.
 
-use flint_html::{Appearance, MailDocument, RenderOptions, APP_GROUND, PAPER_GROUND};
+use flint_html::{Appearance, Fetcher, MailDocument, RenderOptions, APP_GROUND, PAPER_GROUND};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, Write};
@@ -58,7 +64,8 @@ fn main() {
             Some("dark") => Appearance::Dark,
             _ => Appearance::Adaptive,
         };
-        let opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: None, appearance };
+        let fetch = placeholder_fetcher_for(&html, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), appearance };
         let doc = MailDocument::new(&html, &opts).expect("render");
         print!("{}", doc.outline(depth));
         return;
@@ -252,8 +259,10 @@ fn one(args: &[String]) -> i32 {
     };
 
     let mut flags: Vec<&str> = Vec::new();
+    let images = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fetch = placeholder_fetcher_for(&html, images.clone());
     let t = Instant::now();
-    let opts = RenderOptions { width: WIDTH, scale, fetch: None, appearance: Appearance::Adaptive };
+    let opts = RenderOptions { width: WIDTH, scale, fetch: Some(fetch.clone()), appearance: Appearance::Adaptive };
     let mut doc = match MailDocument::new(&html, &opts) {
         Ok(d) => d,
         Err(e) => {
@@ -273,7 +282,7 @@ fn one(args: &[String]) -> i32 {
     }
 
     // The sender's design: same engine, no app styling, light scheme, white page
-    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: None, appearance: Appearance::Original };
+    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), appearance: Appearance::Original };
     let reference = MailDocument::new(&html, &ref_opts).ok().map(|mut d| {
         let audit = d.audit(WHITE);
         if let Some(p) = ref_png {
@@ -312,7 +321,7 @@ fn one(args: &[String]) -> i32 {
             "ref_height": reference.as_ref().map(|r| r.0),
             "layout_ms": (layout_ms * 10.0).round() / 10.0,
             "total_ms": (total_ms * 10.0).round() / 10.0,
-            "blocked": painted.blocked,
+            "remote_requests": images.load(std::sync::atomic::Ordering::Relaxed),
             "visible_chars": audit.visible_chars,
             "low_contrast_chars": app_low,
             "ref_low_contrast_chars": ref_low,
@@ -323,6 +332,63 @@ fn one(args: &[String]) -> i32 {
         })
     );
     0
+}
+
+/// A fetcher that never touches the network: every remote URL gets a gray
+/// placeholder image. Its natural size is the width and height attributes of
+/// the `<img>` that asks for it (as a real image's usually is), otherwise
+/// 2x2. `dev/reference.mjs` serves Chromium the same SVGs.
+fn placeholder_fetcher_for(html: &str, count: Arc<std::sync::atomic::AtomicUsize>) -> Fetcher {
+    let sizes = image_sizes(html);
+    Arc::new(move |url: &str| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (w, h) = sizes.get(url).copied().unwrap_or((2, 2));
+        Some(placeholder_svg(w, h).into_bytes())
+    })
+}
+
+fn placeholder_svg(w: u32, h: u32) -> String {
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"100%\" height=\"100%\" fill=\"#d0d0d0\"/></svg>")
+}
+
+/// src -> (width, height) for every `<img>` with both as whole numbers
+fn image_sizes(html: &str) -> HashMap<String, (u32, u32)> {
+    let mut out = HashMap::new();
+    let lower = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<img") {
+        let start = at + i;
+        let end = lower[start..].find('>').map(|e| start + e).unwrap_or(lower.len());
+        let tag = &html[start..end];
+        let tl = &lower[start..end];
+        let attr = |name: &str| -> Option<String> {
+            let mut from = 0;
+            while let Some(p) = tl[from..].find(name) {
+                let p = from + p;
+                from = p + name.len();
+                // Attributes may follow a quoted value without a space
+                if !tl[..p].ends_with(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+                    continue;
+                }
+                let Some(rest) = tag[p + name.len()..].trim_start().strip_prefix('=') else { continue };
+                let rest = rest.trim_start();
+                let value = match rest.chars().next() {
+                    Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or(""),
+                    _ => rest.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or(""),
+                };
+                return Some(value.replace("&amp;", "&"));
+            }
+            None
+        };
+        let num = |v: Option<String>| {
+            v.and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).map(|n| n.round() as u32).filter(|n| *n > 0 && *n < 5000)
+        };
+        if let (Some(src), Some(w), Some(h)) = (attr("src"), num(attr("width")), num(attr("height"))) {
+            out.insert(src, (w, h));
+        }
+        at = end.max(start + 4);
+    }
+    out
 }
 
 fn hex(c: [u8; 3]) -> String {
