@@ -308,16 +308,19 @@ impl MailDocument {
         base.resolve(0.0);
     }
 
-    /// Content height in CSS pixels: the document's scroll height. The root
-    /// box alone isn't enough, since mail that sets `html, body { height:
-    /// 100% }` sizes it to the (1px) first-pass viewport and overflows it.
+    /// Content height in CSS pixels: the document's scroll height, the
+    /// lowest edge of any box that isn't clipped away. The root box alone
+    /// isn't enough: mail that sets `html, body { height: 100% }` sizes it to
+    /// the (1px) first-pass viewport and overflows it, and floated content
+    /// (`<table align=left>`) doesn't extend its parent at all.
     pub fn height(&self) -> f32 {
         let base: &BaseDocument = &self.doc;
         let root = base.root_element();
         let layout = root.final_layout();
         let box_bottom = layout.size.height + layout.margin.top + layout.margin.bottom;
         let overflow_bottom = layout.location.y + layout.scrollable_overflow_rect.bottom();
-        box_bottom.max(overflow_bottom).max(1.0).ceil()
+        let boxes_bottom = lowest_box_edge(base, root.id, 0.0);
+        box_bottom.max(overflow_bottom).max(boxes_bottom).max(1.0).ceil()
     }
 
     /// Width to paint in CSS pixels. Layout stays at the column width so mail
@@ -384,6 +387,30 @@ impl MailDocument {
         }
         None
     }
+}
+
+/// The lowest bottom edge of a box and its laid-out descendants, in
+/// document coordinates (`top` is the box's parent's top). Clipping boxes
+/// count with their own size only, so hidden overflow adds nothing.
+fn lowest_box_edge(doc: &BaseDocument, id: NodeId, top: f32) -> f32 {
+    let Some(node) = doc.get_node(id) else { return top };
+    let layout = node.final_layout();
+    let y = top + layout.location.y;
+    let mut bottom = y + layout.size.height;
+    let clips = node.primary_styles().is_some_and(|s| {
+        use blitz_dom::CopyStyleGetters;
+        s.clone_overflow_x() != style::values::computed::Overflow::Visible
+            || s.clone_overflow_y() != style::values::computed::Overflow::Visible
+    });
+    if clips {
+        return bottom;
+    }
+    if let Some(children) = node.layout_children.borrow().as_ref() {
+        for child in children.iter() {
+            bottom = bottom.max(lowest_box_edge(doc, *child, y));
+        }
+    }
+    bottom
 }
 
 /// The color nearest `color` (same hue and saturation, lighter or darker)
@@ -747,6 +774,24 @@ mod tests {
         let worker = HtmlWorker::spawn();
         let painted = worker.render(41, html.into(), opts()).unwrap();
         assert!(painted.height >= 520.0, "{}", painted.height);
+    }
+
+    #[test]
+    fn floated_content_counts_toward_the_height() {
+        // <table align=left> floats the whole mail
+        let html = "<body style='margin:0'><table align='left' width='100%'><tr><td><div style='height:500px'>x</div></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(42, html.into(), opts()).unwrap();
+        assert!(painted.height >= 500.0, "{}", painted.height);
+    }
+
+    #[test]
+    fn nested_full_height_tables_do_not_stack_up() {
+        let inner = "<table height='100%' width='100%'><tr><td><div style='height:100px'>x</div></td></tr></table>";
+        let html = format!("<table width='100%'><tr><td><div style='height:600px'>tall</div></td><td>{inner}{inner}{inner}</td></tr></table>");
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(43, html, opts()).unwrap();
+        assert!(painted.height < 700.0, "{}", painted.height);
     }
 
     #[test]
