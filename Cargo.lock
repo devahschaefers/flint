@@ -2195,6 +2195,8 @@ dependencies = [
  "blitz-traits",
  "image",
  "log",
+ "serde_json",
+ "stylo",
 ]
 
 [[package]]

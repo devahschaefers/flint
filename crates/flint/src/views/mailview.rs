@@ -10,7 +10,7 @@
 use crate::app::*;
 use crate::theme::*;
 use crate::zoom::px;
-use flint_html::{Fetcher, HtmlWorker, RenderOptions};
+use flint_html::{Fetcher, HtmlWorker, RenderOptions, APP_STYLESHEET};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -18,30 +18,6 @@ use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-
-/// The reading look for mail that brings no styles of its own. Colors stay
-/// off elements that commonly sit on a sender's own (light) background.
-const STYLESHEET: &str = r#"
-html, body { margin: 0; padding: 0; background: transparent; }
-body {
-  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-  font-size: 14px; line-height: 1.7; color: #cccccc;
-  overflow-wrap: break-word;
-}
-p { margin: 0 0 10px; }
-h1, h2 { margin: 14px 0 8px; font-size: 18px; font-weight: 600; }
-h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
-ul, ol { margin: 0 0 10px; padding-left: 22px; }
-blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: #888888; }
-pre {
-  margin: 0 0 10px; border: 1px solid #2a2a2a; border-radius: 8px; background: #151515;
-  padding: 10px 12px; font-family: Menlo, monospace; font-size: 12.5px; white-space: pre-wrap;
-}
-code { font-family: Menlo, monospace; font-size: 12.5px; }
-a, a[href] { color: #6f9df0; text-decoration: none; }
-img { max-width: 100%; height: auto; }
-table { max-width: 100%; }
-"#;
 
 static NEXT_DOC: AtomicU64 = AtomicU64::new(1);
 
@@ -158,7 +134,8 @@ impl FlintApp {
             let opts = RenderOptions {
                 width: target.width,
                 scale: target.scale,
-                stylesheet: STYLESHEET.to_string(),
+                stylesheet: APP_STYLESHEET.to_string(),
+                dark: true,
                 fetch: target.allow_images.then(image_fetcher),
             };
             worker.render(doc_id, html.to_string(), opts).map(|p| {

@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     let width: f32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(700.0);
     let scale: f32 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(2.0);
     let t = std::time::Instant::now();
-    let mut doc = MailDocument::new(&html, &RenderOptions { width, scale, stylesheet: String::new(), fetch: None })?;
+    let mut doc = MailDocument::new(&html, &RenderOptions { width, scale, stylesheet: String::new(), fetch: None, dark: true })?;
     let laid = t.elapsed();
     let painted = doc.paint();
     eprintln!(

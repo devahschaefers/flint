@@ -10,6 +10,8 @@
 //! unless remote images were allowed for this message, and counts what it
 //! refused (tracking pixels, remote images, remote stylesheets and fonts).
 
+pub mod audit;
+
 use anyhow::Result;
 use blitz_dom::{BaseDocument, DocumentConfig, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
@@ -17,6 +19,33 @@ use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+/// The reading look for mail that brings no styles of its own. Colors stay
+/// off elements that commonly sit on a sender's own (light) background.
+pub const APP_STYLESHEET: &str = r#"
+html, body { margin: 0; padding: 0; background: transparent; }
+body {
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 14px; line-height: 1.7; color: #cccccc;
+  overflow-wrap: break-word;
+}
+p { margin: 0 0 10px; }
+h1, h2 { margin: 14px 0 8px; font-size: 18px; font-weight: 600; }
+h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
+ul, ol { margin: 0 0 10px; padding-left: 22px; }
+blockquote { margin: 0 0 10px; border-left: 2px solid #6f9df0; padding-left: 12px; color: #888888; }
+pre {
+  margin: 0 0 10px; border: 1px solid #2a2a2a; border-radius: 8px; background: #151515;
+  padding: 10px 12px; font-family: Menlo, monospace; font-size: 12.5px; white-space: pre-wrap;
+}
+code { font-family: Menlo, monospace; font-size: 12.5px; }
+a, a[href] { color: #6f9df0; text-decoration: none; }
+img { max-width: 100%; height: auto; }
+table { max-width: 100%; }
+"#;
+
+/// The app's reading ground behind mail (sRGB), which a transparent body shows through
+pub const APP_GROUND: [u8; 3] = [0x15, 0x15, 0x15];
 
 /// Fetches a remote resource when remote content is allowed (http/https only)
 pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
@@ -30,6 +59,8 @@ pub struct RenderOptions {
     pub stylesheet: String,
     /// When set, remote images and stylesheets are fetched with it
     pub fetch: Option<Fetcher>,
+    /// Lay out in the dark color scheme (`prefers-color-scheme: dark`)
+    pub dark: bool,
 }
 
 pub struct Painted {
@@ -133,12 +164,13 @@ pub struct MailDocument {
     net: Arc<MailNet>,
     width: f32,
     scale: f32,
+    dark: bool,
 }
 
 impl MailDocument {
     pub fn new(html: &str, opts: &RenderOptions) -> Result<MailDocument> {
         let net = Arc::new(MailNet { fetch: opts.fetch.clone(), blocked: AtomicUsize::new(0) });
-        let viewport = viewport(opts.width, 1.0, opts.scale);
+        let viewport = viewport(opts.width, 1.0, opts.scale, opts.dark);
         let config = DocumentConfig {
             viewport: Some(viewport),
             ua_stylesheets: vec![
@@ -152,7 +184,7 @@ impl MailDocument {
         let base: &mut BaseDocument = &mut doc;
         base.handle_messages();
         base.resolve(0.0);
-        let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale };
+        let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, dark: opts.dark };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
         this.set_viewport_height(h);
@@ -164,7 +196,7 @@ impl MailDocument {
     }
 
     fn set_viewport_height(&mut self, height: f32) {
-        let vp = viewport(self.width, height.max(1.0), self.scale);
+        let vp = viewport(self.width, height.max(1.0), self.scale, self.dark);
         let base = self.base();
         base.set_viewport(vp);
         base.resolve(0.0);
@@ -189,6 +221,11 @@ impl MailDocument {
         } else {
             right.ceil().min(MAX_CONTENT_WIDTH)
         }
+    }
+
+    /// Text and contrast checks against the ground the body is shown on
+    pub fn audit(&self, ground: [u8; 3]) -> audit::Audit {
+        audit::audit(&self.doc, ground)
     }
 
     pub fn blocked(&self) -> usize {
@@ -229,12 +266,12 @@ impl MailDocument {
     }
 }
 
-fn viewport(width: f32, height: f32, scale: f32) -> Viewport {
+fn viewport(width: f32, height: f32, scale: f32, dark: bool) -> Viewport {
     Viewport::new(
         (width * scale).ceil() as u32,
         (height * scale).ceil() as u32,
         scale,
-        ColorScheme::Dark,
+        if dark { ColorScheme::Dark } else { ColorScheme::Light },
     )
 }
 
@@ -308,7 +345,7 @@ mod tests {
     use super::*;
 
     fn opts() -> RenderOptions {
-        RenderOptions { width: 400.0, scale: 1.0, stylesheet: String::new(), fetch: None }
+        RenderOptions { width: 400.0, scale: 1.0, stylesheet: String::new(), fetch: None, dark: true }
     }
 
     #[test]
