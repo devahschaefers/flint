@@ -17,6 +17,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -76,6 +77,14 @@ pub struct Painted {
     pub blocked: usize,
 }
 
+/// Base URL of every message. Mail has no address of its own, and Blitz
+/// panics resolving a relative URL against none, so relative URLs resolve
+/// here instead and are never fetched (`.invalid` is reserved and never
+/// resolves). Scheme-relative URLs (`//host/x.png`) become https, as in a
+/// browser.
+const BASE_URL: &str = "https://flint.invalid/";
+const BASE_HOST: &str = "flint.invalid";
+
 /// Answers `data:` URLs itself; everything else only through the fetcher
 struct MailNet {
     fetch: Option<Fetcher>,
@@ -87,6 +96,7 @@ impl NetProvider for MailNet {
         let url = request.url.as_str().to_string();
         let bytes = match request.url.scheme() {
             "data" => decode_data_url(&url),
+            "http" | "https" if request.url.host_str() == Some(BASE_HOST) => None,
             "http" | "https" => match &self.fetch {
                 Some(fetch) => fetch(&url),
                 None => {
@@ -178,6 +188,7 @@ impl MailDocument {
                 UserAgentStylesheet::parse(&opts.stylesheet),
             ],
             net_provider: Some(net.clone() as Arc<dyn NetProvider>),
+            base_url: Some(BASE_URL.to_string()),
             ..Default::default()
         };
         let mut doc = HtmlDocument::from_html(html, config);
@@ -291,6 +302,14 @@ enum Job {
     Drop { id: u64 },
 }
 
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 impl HtmlWorker {
     pub fn spawn() -> HtmlWorker {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
@@ -301,15 +320,24 @@ impl HtmlWorker {
                 for job in rx {
                     match job {
                         Job::Render { id, html, opts, reply } => {
-                            let result = MailDocument::new(&html, &opts).map(|mut doc| {
-                                let painted = doc.paint();
-                                docs.insert(id, doc);
-                                painted
-                            });
+                            docs.remove(&id);
+                            // A panic in Blitz costs this message, not the worker
+                            let result = catch_unwind(AssertUnwindSafe(|| {
+                                MailDocument::new(&html, &opts).map(|mut doc| (doc.paint(), doc))
+                            }));
+                            let result = match result {
+                                Ok(Ok((painted, doc))) => {
+                                    docs.insert(id, doc);
+                                    Ok(painted)
+                                }
+                                Ok(Err(e)) => Err(e),
+                                Err(panic) => Err(anyhow::anyhow!("renderer panicked: {}", panic_message(&panic))),
+                            };
                             let _ = reply.send(result);
                         }
                         Job::LinkAt { id, x, y, reply } => {
-                            let _ = reply.send(docs.get(&id).and_then(|d| d.link_at(x, y)));
+                            let hit = catch_unwind(AssertUnwindSafe(|| docs.get(&id).and_then(|d| d.link_at(x, y))));
+                            let _ = reply.send(hit.ok().flatten());
                         }
                         Job::Drop { id } => {
                             docs.remove(&id);
@@ -376,6 +404,28 @@ mod tests {
         assert_eq!(painted.content_width, 1800.0);
         assert_eq!(painted.pixel_width, 1800);
         assert_eq!(painted.rgba[1700 * 4], 255, "the part past the column is painted");
+    }
+
+    #[test]
+    fn relative_urls_resolve_without_panicking_or_fetching() {
+        let fetched = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = fetched.clone();
+        let fetch: Fetcher = Arc::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            None
+        });
+        // Body stylesheets don't block rendering (head ones do; see below)
+        let html = "<body style='background:url(img/bg.png)'><link rel=stylesheet href='/static/site.css'>\
+            <link rel=stylesheet href='//fonts.example.com/css?family=X'><img src='logo.png'><p>hello</p></body>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(4, html.into(), RenderOptions { fetch: Some(fetch), ..opts() }).unwrap();
+        assert!(painted.height > 10.0);
+        // Only the scheme-relative URL leaves the message, as https
+        let fetched = fetched.lock().unwrap().clone();
+        assert_eq!(fetched, vec!["https://fonts.example.com/css?family=X".to_string()]);
+        // and without a fetcher none of it is fetched
+        let painted = worker.render(5, html.into(), opts()).unwrap();
+        assert!(painted.height > 10.0);
     }
 
     #[test]
