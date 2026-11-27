@@ -66,6 +66,10 @@ const APP_TEXT_COLORS: [[u8; 3]; 3] = [[0xcc, 0xcc, 0xcc], [0x88, 0x88, 0x88], [
 /// Characters of hard-to-read text the app look may cause before it gives up on it
 const LOW_CONTRAST_TOLERANCE: usize = 3;
 
+/// Share of a mail's area one light box must cover for it to count as
+/// designed for a white page
+const LIGHT_PAGE_SHARE: f32 = 0.5;
+
 /// Contrast the app gives text it recolors (WCAG AA for body text)
 const RECOLOR_CONTRAST: f32 = 4.5;
 
@@ -244,6 +248,8 @@ enum DarkVerdict {
     Recolor(Vec<(NodeId, [u8; 3])>),
     /// Text reads badly: compare with the mail as designed
     Compare,
+    /// Designed for a white page
+    Paper,
 }
 
 impl MailDocument {
@@ -255,14 +261,15 @@ impl MailDocument {
             Appearance::Adaptive => {
                 let mut doc = Self::build(&html, opts, false);
                 match doc.dark_verdict() {
-                    DarkVerdict::Fine => return Ok(doc),
+                    DarkVerdict::Fine => return Ok(doc.brighten_dim_text()),
                     DarkVerdict::Recolor(elements) => {
                         doc.recolor(&elements);
                         if matches!(doc.dark_verdict(), DarkVerdict::Fine) {
-                            return Ok(doc);
+                            return Ok(doc.brighten_dim_text());
                         }
                     }
                     DarkVerdict::Compare => {}
+                    DarkVerdict::Paper => return Ok(Self::build(&html, opts, true)),
                 }
                 // Some text reads badly in the dark look: show the mail as
                 // designed unless that reads no better (text a sender hides on
@@ -270,7 +277,7 @@ impl MailDocument {
                 let paper = Self::build(&html, opts, true);
                 let dark_low = doc.audit(APP_GROUND).low_contrast_chars;
                 let paper_low = paper.audit(PAPER_GROUND).low_contrast_chars;
-                Ok(if paper_low < dark_low { paper } else { doc })
+                Ok(if paper_low < dark_low { paper } else { doc.brighten_dim_text() })
             }
         }
     }
@@ -317,6 +324,13 @@ impl MailDocument {
 
     fn dark_verdict(&self) -> DarkVerdict {
         let audit = self.audit(APP_GROUND);
+        // Mail that paints most of itself light was designed for a white page:
+        // in the dark look it's a white sheet in a dark frame with its margins
+        // gone. Shown as designed instead.
+        let area = self.content_width() * self.height();
+        if area > 0.0 && audit.largest_light_box >= LIGHT_PAGE_SHARE * area {
+            return DarkVerdict::Paper;
+        }
         if audit.low_contrast_chars < LOW_CONTRAST_TOLERANCE {
             return DarkVerdict::Fine;
         }
@@ -334,6 +348,22 @@ impl MailDocument {
             }
         }
         DarkVerdict::Recolor(elements)
+    }
+
+    /// Brighten the mail's own text colours that read only dimly on the dark
+    /// ground (nothing of the mail's behind them, so recolouring is safe)
+    fn brighten_dim_text(mut self) -> MailDocument {
+        let audit = self.audit(APP_GROUND);
+        let mut elements: Vec<(NodeId, [u8; 3])> = Vec::new();
+        for r in audit.dim_runs.iter().filter(|r| !APP_TEXT_COLORS.contains(&r.color)) {
+            if !elements.iter().any(|(e, _)| *e == r.element) {
+                elements.push((r.element, readable_on(r.color, APP_GROUND)));
+            }
+        }
+        if !elements.is_empty() {
+            self.recolor(&elements);
+        }
+        self
     }
 
     /// Give elements new text colors and lay out again
@@ -831,6 +861,26 @@ mod tests {
         let html = "<p>Hello there, a plain note.</p><div style='background:#ffffff;color:#ffffff'>hidden preview text</div>";
         let worker = HtmlWorker::spawn();
         assert!(!worker.render(36, html.into(), opts()).unwrap().paper);
+    }
+
+    #[test]
+    fn mail_on_a_white_page_of_its_own_is_shown_on_paper() {
+        let html = "<body style='background:#ffffff'><table width='100%' bgcolor='#ffffff'><tr><td>\
+            <p style='color:#222222'>A newsletter laid out on its own white page.</p></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        assert!(worker.render(37, html.into(), opts()).unwrap().paper);
+    }
+
+    #[test]
+    fn dim_text_colors_are_brightened_in_the_dark_look() {
+        // #707070 on the app ground passes 3:1 but reads dim
+        let html = "<div style='color:#707070;font-size:20px'>A quoted line from a reply.</div>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(38, html.into(), opts()).unwrap();
+        assert!(!painted.paper);
+        let ground = APP_GROUND.map(|v| v as f32 / 255.0);
+        let text = brightest(&painted, 0, 0, 400, 30).map(|v| v as f32 / 255.0);
+        assert!(audit::contrast_ratio(text, ground) >= 4.4, "{text:?}");
     }
 
     #[test]

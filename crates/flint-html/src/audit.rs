@@ -13,6 +13,9 @@ use style::values::computed::Overflow;
 /// Contrast below which text counts as hard to read (WCAG large-text minimum)
 pub const MIN_CONTRAST: f32 = 3.0;
 
+/// Contrast below which body text reads dim (WCAG AA for body text)
+pub const COMFORTABLE_CONTRAST: f32 = 4.5;
+
 #[derive(Clone, Debug, Default)]
 pub struct Audit {
     /// Non-whitespace characters of text that is rendered and not hidden
@@ -27,6 +30,11 @@ pub struct Audit {
     pub low_runs: Vec<LowRun>,
     /// Shown elements that paint a background color or image of their own
     pub backgrounds: usize,
+    /// Text on the bare ground in the mail's own color that reads, but dimly
+    /// (under [`COMFORTABLE_CONTRAST`])
+    pub dim_runs: Vec<LowRun>,
+    /// Area (CSS px²) of the largest shown box painted in an opaque light color
+    pub largest_light_box: f32,
 }
 
 /// A text node that reads badly
@@ -105,6 +113,13 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         stack.extend(node.children.iter().rev().copied());
         if node.element_data().is_some() && paints_background(node) && has_area(doc, node) && box_shown(doc, node) {
             out.backgrounds += 1;
+            if let Some(style) = node.primary_styles() {
+                let bg = rgba(&style.get_background().background_color.resolve_to_absolute(&style.clone_color()));
+                if bg[3] >= 1.0 && luminance([bg[0], bg[1], bg[2]]) > 0.7 {
+                    let size = node.final_layout().size;
+                    out.largest_light_box = out.largest_light_box.max(size.width * size.height);
+                }
+            }
         }
         let Some(text) = node.text_data() else { continue };
         let chars = text.content.chars().filter(|c| !c.is_whitespace()).count();
@@ -131,6 +146,9 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         let fg = over(fg, bg);
         let ratio = contrast_ratio(fg, bg);
         let c = Contrast { ratio, fg: to_u8(fg), bg: to_u8(bg), chars };
+        if ratio >= MIN_CONTRAST && ratio < COMFORTABLE_CONTRAST && on_ground {
+            out.dim_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
+        }
         if ratio < MIN_CONTRAST {
             out.low_contrast_chars += chars;
             out.low_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
