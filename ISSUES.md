@@ -27,9 +27,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   sender gave `background: #f9f9f9` (and no text color) shows pale gray text on near-white,
   e.g. the SWElist daily email. Either render such mail on its own light ground or adapt its
   colors for dark mode (Spark does the latter). `crates/flint/src/views/mailview.rs`.
-- **Low** — GPUI app: the blank AMC and Guitar World mails showed no "Images hidden · Load
-  images" bar even though their renders report blocked images. Not yet explained; recheck
-  once the blank-render bugs are fixed. `crates/flint/src/views/thread.rs`.
 - **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
   toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts

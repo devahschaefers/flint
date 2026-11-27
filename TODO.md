@@ -25,8 +25,11 @@ delta). Still open, roughly in order:
   messages measured another ~30% off on real mail (256 KB dict: 10.7% of raw vs 14.5%);
   needs a training step and a `zstd-dict:<id>` codec, which the codec/compactor shape
   already leaves room for.
-- HTML rendering: per-sender remember for "Load images" (remote images are now blocked by
-  default per message). Also #2's dark-mode treatment.
+- HTML rendering: load remote images by default. Blocking them per message (with a "Load
+  images" click) is too much friction now that most mail is image-heavy. Keep the privacy
+  wins that don't cost a click: drop tracking pixels (1×1 or hidden images, known tracker
+  hosts) and offer "block remote images" as a setting, with a per-sender override. Also #2's
+  dark-mode treatment.
 - Attachments: parts are skipped entirely; store metadata + on-demand download to disk.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
 - iCloud account support: IMAP adapter + app-specific password auth behind the same
