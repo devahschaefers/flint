@@ -1,7 +1,7 @@
 # Vendored crates
 
-`blitz-dom` is the crates.io release 0.3.0-beta.6 with the changes below, wired in by
-`[patch.crates-io]` in the workspace `Cargo.toml`. Each change is marked `[flint]` in the
+`blitz-dom` and `stylo_taffy` are the crates.io releases 0.3.0-beta.6 with the changes
+below, wired in by `[patch.crates-io]` in the workspace `Cargo.toml`. Each change is marked `[flint]` in the
 source. They are bugs any page can hit, not mail-specific behavior, so each should go
 upstream to DioxusLabs/blitz; drop the vendored copy once a release has them all.
 
@@ -32,3 +32,28 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
    limited-quirks mode a line of nothing but images has no strut, so sliced images in table
    cells meet without gaps (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>).
    The embedder picks the mode; flint-html derives it from the doctype.
+5. **Legacy colours** (`src/stylo/presentational_hints.rs`). `bgcolor` used its own parser,
+   which read `#fff` as `#0f0f0f` (white cards turned black) and dropped values without a
+   `#`; it now uses Stylo's legacy colour parser (`#fff`, `fff`, `white`, `0046be`). The
+   same parser now maps `<font color>` and `<body text>`, which weren't mapped at all.
+6. **Image aspect ratio from attributes** (same file, plus `src/layout/replaced.rs` and
+   `src/layout/mod.rs`). `<img width height>` maps to `aspect-ratio: auto w / h` as in
+   browsers, so `height: auto` keeps the image's shape before or without loading. The
+   `auto` part is honoured in replaced layout: a loaded image's own ratio wins.
+7. **`table[align=center]` centres the table** (`assets/default.css`), with auto inline
+   margins as in the HTML spec's rendering section; `align` matches case-insensitively.
+8. **Cell height is a minimum** (`stylo_taffy/src/wrapper.rs` `StyleFlags::IS_TABLE_CELL`,
+   set in `src/node/node.rs`; `src/layout/table.rs`). A cell's `height` grows to fit its
+   content instead of letting it spill over the next row; a percentage cell height is
+   dropped. Min/max sizes don't apply to cells either (`max-width` on a `td` is ignored).
+9. **A hidden box doesn't split a line** (`src/layout/construct.rs`). A `display: none`
+   element between two runs of text in a block with block children closed their anonymous
+   block, putting the runs on separate lines.
+10. **Collapsed borders as separate borders** (`src/layout/table.rs`). The collapsing model
+    was a uniform grid from the first cell's border; single-side cell borders vanished or
+    doubled and the table's border was lost. A collapsed table is now laid out and painted
+    as `separate` with zero spacing: cells and table draw their own borders. Remaining gap:
+    where two neighbours both set a border on a shared edge, both show (no conflict
+    resolution yet).
+11. **Over-full percentage columns** (`src/layout/table.rs`, fixed layout). Columns whose
+    percentages add up to more than 100% are scaled to share the table, as browsers do.

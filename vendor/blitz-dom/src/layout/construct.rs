@@ -205,8 +205,13 @@ struct WrapContext {
 
 /// The wrap rules take the child, its outer display, and whether an anonymous
 /// block is open (the previous child was wrapped).
-fn block_item_needs_wrap(child: &Node, display_outside: DisplayOutside, _open: bool) -> bool {
-    child.data.kind() == NodeKind::Text || display_outside == DisplayOutside::Inline
+fn block_item_needs_wrap(child: &Node, display_outside: DisplayOutside, open: bool) -> bool {
+    child.data.kind() == NodeKind::Text
+        || display_outside == DisplayOutside::Inline
+        // [flint] A box that isn't rendered (`display: none`, e.g. a <style>
+        // that ended up in the body) between two runs of text must not close
+        // their anonymous block and split them onto separate lines
+        || (open && display_outside == DisplayOutside::None)
 }
 
 /// Used for flex/grid containers, and for flow containers whose in-flow

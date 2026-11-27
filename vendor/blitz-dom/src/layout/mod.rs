@@ -532,9 +532,13 @@ impl LayoutPassState<'_> {
                             (intrinsic_sizes, default_object_size)
                         };
 
+                    let aspect_ratio_auto = node
+                        .primary_styles()
+                        .is_some_and(|s| s.get_position().aspect_ratio.auto);
                     let replaced_context = ReplacedContext {
                         intrinsic_sizes,
                         default_object_size,
+                        aspect_ratio_auto,
                     };
 
                     let mut style = node.layout_style();

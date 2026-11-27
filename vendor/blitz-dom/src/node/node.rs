@@ -1223,6 +1223,9 @@ impl Node {
             if let Some(inline_layout) = el.inline_layout_data.as_deref() {
                 flags |= inline_layout.span_cb_flags;
             }
+            if styles.clone_display().inside() == style::values::specified::box_::DisplayInside::TableCell {
+                flags |= stylo_taffy::StyleFlags::IS_TABLE_CELL;
+            }
         }
 
         #[cfg(feature = "writing-mode")]

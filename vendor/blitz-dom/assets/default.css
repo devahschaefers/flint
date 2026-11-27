@@ -403,11 +403,17 @@ table {
     text-indent: 0;
 }
 
-table[align="left"] {
+table[align="left" i] {
     float: left;
 }
 
-table[align="right"] {
+/* [flint] HTML spec rendering: a centered table is centered by its margins */
+table[align="center" i] {
+    margin-inline-start: auto;
+    margin-inline-end: auto;
+}
+
+table[align="right" i] {
     float: right;
     text-align: start;
 }

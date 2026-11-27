@@ -18,3 +18,4 @@ log = "0.4"
 # is listed in vendor/PATCHES.md so it can go upstream and the patch be dropped.
 [patch.crates-io]
 blitz-dom = { path = "vendor/blitz-dom" }
+stylo_taffy = { path = "vendor/stylo_taffy" }

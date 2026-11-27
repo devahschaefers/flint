@@ -35,6 +35,9 @@ pub struct ReplacedContext {
     /// used to fill in dimensions the intrinsic sizes leave unresolved. 300x150
     /// for most replaced elements; zero for an image with no loaded resource.
     pub default_object_size: taffy::Size<f32>,
+    /// [flint] The style's `aspect-ratio` is `auto <ratio>`: the element's own
+    /// ratio wins when it has one (a loaded image), the given one otherwise
+    pub aspect_ratio_auto: bool,
 }
 
 /// Whether a height/width value is violating it's min- and max- constraints
@@ -152,7 +155,10 @@ pub fn compute_replaced_layout(
     // element get no preferred aspect ratio at all.
     let is_usable_ratio = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
     let intrinsic = context.intrinsic_sizes;
-    let style_aspect_ratio = style.aspect_ratio().filter(is_usable_ratio);
+    let style_aspect_ratio = style
+        .aspect_ratio()
+        .filter(is_usable_ratio)
+        .filter(|_| !(context.aspect_ratio_auto && intrinsic.ratio.is_some_and(|r| is_usable_ratio(&r))));
     let aspect_ratio: Option<f32> = style_aspect_ratio.or(intrinsic.ratio.filter(is_usable_ratio));
 
     // Concrete object size per the CSS default sizing algorithm with no

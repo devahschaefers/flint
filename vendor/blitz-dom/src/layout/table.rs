@@ -233,12 +233,10 @@ pub(crate) fn build_table_context(
     if style.size.height.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
         style.size.height = taffy::Dimension::auto();
     }
-    if !style.size.height.is_auto() {
+    if style.size.height.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
         if style.min_size.height.is_auto() {
-            // SAFETY: both wrap a CompactLength; a height is a length,
-            // percentage or calc(), all valid as a min-height
             style.min_size.height =
-                unsafe { taffy::LengthPercentageAuto::from_raw(style.size.height.into_raw()) };
+                taffy::LengthPercentageAuto::length(style.size.height.into_raw().value());
         }
         style.size.height = taffy::Dimension::auto();
     }
@@ -257,8 +255,19 @@ pub(crate) fn build_table_context(
         TableLayout::Auto => false,
     };
 
-    let border_collapse = stylo_styles.clone_border_collapse();
-    let border_spacing = stylo_styles.clone_border_spacing().0;
+    // [flint] The collapsing border model was approximated with one uniform
+    // grid taken from the first cell's border, so single-side cell borders
+    // (dividers, the norm in mail) vanished or doubled and the table's own
+    // border was lost. Until conflict resolution between neighbouring cells
+    // exists, a collapsed table is laid out and painted as separated borders
+    // with no spacing: every cell and the table draw their own borders, and
+    // only adjacent cells that both set a border show it twice.
+    let collapsed = stylo_styles.clone_border_collapse() == BorderCollapse::Collapse;
+    let border_collapse = BorderCollapse::Separate;
+    let mut border_spacing = stylo_styles.clone_border_spacing().0;
+    if collapsed {
+        border_spacing = style::values::computed::border::BorderSpacing::zero().0;
+    }
 
     drop(stylo_styles);
 
@@ -349,19 +358,35 @@ pub(crate) fn build_table_context(
             }
         };
 
-        for column in column_sizes.iter_mut() {
-            if column.max.is_auto() {
-                *column = remaining_column;
-            } else if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = percent_track(column.max.into_raw().value(), 0.0);
+        // [flint] Percentages that add up to more than the table are scaled
+        // down to share it, as browsers do (mail often gives every column of
+        // a two-up row `width: 100%`, relying on this or on max-width)
+        let mut percent_of = vec![None; column_sizes.len()];
+        for (i, column) in column_sizes.iter().enumerate() {
+            if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
+                percent_of[i] = Some((column.max.into_raw().value(), 0.0));
             }
         }
-
-        // Percentage widths on cells apply to the cell's content box, so the
-        // cell's horizontal padding and border must be added to the column width.
         for (col_idx, percent, extra) in percent_columns {
-            if let Some(column) = column_sizes.get_mut(col_idx as usize) {
-                *column = percent_track(percent, extra);
+            if let Some(slot) = percent_of.get_mut(col_idx as usize) {
+                *slot = Some((percent, extra));
+            }
+        }
+        let total: f32 = percent_of.iter().flatten().map(|(p, _)| *p).sum();
+        let overfull = total > 1.0;
+
+        for (i, column) in column_sizes.iter_mut().enumerate() {
+            if let Some((percent, extra)) = percent_of[i] {
+                // Percentage widths on cells apply to the cell's content box, so the
+                // cell's horizontal padding and border are added to the column width
+                // (unless the columns are being squeezed to fit).
+                *column = if overfull {
+                    percent_track(percent / total, 0.0)
+                } else {
+                    percent_track(percent, extra)
+                };
+            } else if column.max.is_auto() {
+                *column = remaining_column;
             }
         }
     }
@@ -727,6 +752,8 @@ fn collect_table_cells(
 
             // The margin properties do not apply to table-internal elements
             style.margin = taffy::Rect::ZERO.map(style_helpers::length);
+            // [flint] Nor does max-width/max-height to cells (browsers ignore it)
+            style.max_size = taffy::Size::auto();
 
             // Let Taffy auto-place the column. Combined with
             // `grid_auto_flow: RowDense` set on the table root, each cell
@@ -745,6 +772,18 @@ fn collect_table_cells(
                 if let Some(row) = rows.last_mut() {
                     row.is_constrained = true;
                 }
+            }
+            // [flint] A cell's `height` is a minimum too: content taller than it
+            // grows the row instead of spilling over the next one. Percentage
+            // heights don't resolve against an auto-height table.
+            if style.size.height.tag() == taffy::CompactLength::PERCENT_TAG {
+                style.size.height = taffy::Dimension::auto();
+            } else if style.size.height.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
+                if style.min_size.height.is_auto() {
+                    style.min_size.height =
+                        taffy::LengthPercentageAuto::length(style.size.height.into_raw().value());
+                }
+                style.size.height = taffy::Dimension::auto();
             }
 
             style.size.width = style_helpers::auto();

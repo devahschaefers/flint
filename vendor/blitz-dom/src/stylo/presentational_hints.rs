@@ -6,7 +6,6 @@ use markup5ever::{local_name, ns};
 use selectors::sink::Push;
 use style::Atom;
 use style::applicable_declarations::ApplicableDeclarationBlock;
-use style::color::AbsoluteColor;
 use style::properties::{Importance, PropertyDeclaration, PropertyDeclarationBlock};
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::servo_arc::Arc as ServoArc;
@@ -46,6 +45,16 @@ fn size(length: LengthPercentage) -> Size<NonNegative<LengthPercentage>> {
 }
 
 /// The HTML "rules for parsing non-negative integers", which most pixel-valued attributes use.
+/// [flint] A width/height attribute as a positive pixel count for the
+/// aspect ratio it implies; percentages imply none
+fn parse_ratio_dimension(value: &str) -> Option<f32> {
+    use style::servo::attr::{LengthOrPercentageOrAuto, parse_length};
+    match parse_length(value) {
+        LengthOrPercentageOrAuto::Length(length) if length.to_f32_px() > 0.0 => Some(length.to_f32_px()),
+        _ => None,
+    }
+}
+
 fn parse_pixels(value: &str) -> Option<u32> {
     style::servo::attr::parse_unsigned_integer(value.chars()).ok()
 }
@@ -128,29 +137,6 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
     let tag = &elem.name.local;
 
     let mut hints = Hints(PropertyDeclarationBlock::new());
-
-    fn parse_color_attr(value: &str) -> Option<(u8, u8, u8, f32)> {
-        if !value.starts_with('#') {
-            return None;
-        }
-
-        let value = &value[1..];
-        if value.len() == 3 {
-            let r = u8::from_str_radix(&value[0..1], 16).ok()?;
-            let g = u8::from_str_radix(&value[1..2], 16).ok()?;
-            let b = u8::from_str_radix(&value[2..3], 16).ok()?;
-            return Some((r, g, b, 1.0));
-        }
-
-        if value.len() == 6 {
-            let r = u8::from_str_radix(&value[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&value[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&value[4..6], 16).ok()?;
-            return Some((r, g, b, 1.0));
-        }
-
-        None
-    }
 
     /// The HTML "rules for parsing dimension values" -- Stylo's
     /// implementation of them -- packaged as a specified
@@ -445,6 +431,28 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         } else {
             false
         };
+        // [flint] An image's width and height attributes also give it a
+        // preferred aspect ratio (`aspect-ratio: auto w / h`), so with
+        // `height: auto` (and before or without loading) it keeps its shape
+        // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
+        if is_width
+            && (is_image_input || matches_tag!(tag, "img" | "video"))
+            && let (Some(w), Some(h)) = (
+                parse_ratio_dimension(value),
+                elem.attr(local_name!("height")).and_then(parse_ratio_dimension),
+            )
+        {
+            use style::values::generics::position::{GenericAspectRatio, PreferredRatio};
+            use style::values::generics::ratio::Ratio;
+            use style::values::specified::NonNegativeNumber;
+            hints.push(PropertyDeclaration::AspectRatio(Box::new(GenericAspectRatio {
+                auto: true,
+                ratio: PreferredRatio::Ratio(Ratio(
+                    NonNegativeNumber::new(w),
+                    NonNegativeNumber::new(h),
+                )),
+            })));
+        }
         if maps_to_dimension {
             // Three of these use the "(ignoring zero)" variant of the
             // mapping, where a zero is dropped instead of honoured:
@@ -624,12 +632,21 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             )));
         }
 
+        // [flint] `bgcolor` (and `<font color>`, `<body text>`) are legacy
+        // colour values: `#fff`, `fff`, `white` and even `0046be` all parse
+        // https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-a-legacy-colour-value
         if *name == local_name!("bgcolor") {
             use style::values::specified::Color;
-            if let Some((r, g, b, a)) = parse_color_attr(value) {
-                hints.push(PropertyDeclaration::BackgroundColor(
-                    Color::from_absolute_color(AbsoluteColor::srgb_legacy(r, g, b, a)),
-                ));
+            if let Ok(color) = style::servo::attr::parse_legacy_color(value) {
+                hints.push(PropertyDeclaration::BackgroundColor(Color::from_absolute_color(color)));
+            }
+        }
+        let is_text_color = (*tag == local_name!("font") && *name == local_name!("color"))
+            || (*tag == local_name!("body") && *name == local_name!("text"));
+        if is_text_color && elem.name.ns == ns!(html) {
+            use style::values::specified::{Color, ColorPropertyValue};
+            if let Ok(color) = style::servo::attr::parse_legacy_color(value) {
+                hints.push(PropertyDeclaration::Color(ColorPropertyValue(Color::from_absolute_color(color))));
             }
         }
 
