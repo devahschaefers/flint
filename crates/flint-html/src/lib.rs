@@ -995,6 +995,38 @@ mod tests {
     }
 
     #[test]
+    fn a_specified_image_size_is_clamped_on_its_own_axis() {
+        let html = format!("<body style='margin:0'><img src='{GIF}' style='display:block;min-width:300px;height:0'>\
+            <img src='{GIF}' style='display:block;width:300px;max-height:50px'></body>");
+        let worker = HtmlWorker::spawn();
+        assert_eq!(worker.render(80, html, original()).unwrap().height, 50.0);
+    }
+
+    #[test]
+    fn auto_table_columns_share_and_shrink_as_in_browsers() {
+        // A lone 100px column in a 300px table takes the whole table (the text
+        // stays on one line); a 50% split is honoured
+        let worker = HtmlWorker::spawn();
+        let lone = "<body style='margin:0'><table width=300 cellpadding=0 cellspacing=0><tr><td width=100>aaa bbb ccc ddd</td></tr></table></body>";
+        let one_line = worker.render(81, lone.into(), original()).unwrap().height;
+        let narrow = "<body style='margin:0'><div style='width:100px'>aaa bbb ccc ddd</div></body>";
+        assert!(one_line < worker.render(82, narrow.into(), original()).unwrap().height);
+        let split = "<body style='margin:0'><table width=400 cellpadding=0 cellspacing=0><tr>\
+            <td width='50%'><div style='height:10px;background:#ff0000'></div></td><td width='50%'>x</td></tr></table></body>";
+        let p = worker.render(83, split.into(), original()).unwrap();
+        assert_eq!(pixel(&p, 190, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&p, 210, 5)[0..3], [0, 0, 0], "second column starts at 200");
+    }
+
+    #[test]
+    fn mobile_stacked_cells_stack() {
+        let html = "<style>td.s { display: block }</style><body style='margin:0'><table width=300 cellpadding=0 cellspacing=0><tr>\
+            <td class=s><div style='height:40px'>a</div></td><td class=s><div style='height:40px'>b</div></td></tr></table></body>";
+        let worker = HtmlWorker::spawn();
+        assert_eq!(worker.render(84, html.into(), original()).unwrap().height, 80.0);
+    }
+
+    #[test]
     fn data_urls() {
         assert_eq!(decode_data_url("data:text/plain;base64,aGk=").unwrap(), b"hi");
         assert_eq!(decode_data_url("data:,a%20b").unwrap(), b"a b");

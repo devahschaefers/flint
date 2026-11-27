@@ -220,6 +220,14 @@ pub(crate) fn build_table_context(
     let mut cursor = ColumnCursor::default();
 
     let wm = table_wm(doc, table_root_node_id);
+    // [flint] Whether the table's parent has a fixed height (see below)
+    let parent_height_fixed = doc.nodes[table_root_node_id]
+        .parent
+        .and_then(|p| doc.nodes[p].primary_styles())
+        .is_some_and(|ps| {
+            stylo_taffy::convert::dimension(&ps.get_position().height).into_raw().tag()
+                == taffy::CompactLength::LENGTH_TAG
+        });
     let root_node = &mut doc.nodes[table_root_node_id];
 
     let children = std::mem::take(&mut root_node.children);
@@ -239,6 +247,10 @@ pub(crate) fn build_table_context(
     // resolve in browsers either, and resolving it against a stretched cell
     // made every nested `height=100%` table as tall as its row.
     if style.size.height.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
+        // ...unless the parent's height is a fixed length, where it does resolve
+        if parent_height_fixed && style.min_size.height.is_auto() {
+            style.min_size.height = taffy::LengthPercentageAuto::percent(style.size.height.into_raw().value());
+        }
         style.size.height = taffy::Dimension::auto();
     }
     if style.size.height.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {

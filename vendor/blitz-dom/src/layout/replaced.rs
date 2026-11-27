@@ -376,6 +376,30 @@ pub fn compute_replaced_layout(
     };
     let inv_aspect_ratio = 1.0 / aspect_ratio;
 
+    // [flint] The ratio-keeping table below only applies when both width and
+    // height are auto (CSS 2.1 §10.4). With a specified axis, that axis is
+    // clamped on its own and an auto axis follows it through the ratio, then
+    // is clamped on its own: `min-width: 600px; height: 0` is 600x0, not
+    // 600x600, and `width: 600px; max-height: 150px` is 600x150.
+    if style_size.width.is_some() || style_size.height.is_some() {
+        let width = style_size.width.map(|w| w.max(0.0).maybe_clamp(min_size.width, max_size.width));
+        let height = style_size.height.map(|h| h.max(0.0).maybe_clamp(min_size.height, max_size.height));
+        let size = match (width, height) {
+            (Some(width), Some(height)) => Size { width, height },
+            (Some(width), None) => Size {
+                width,
+                height: (width * inv_aspect_ratio).maybe_clamp(min_size.height, max_size.height),
+            },
+            (None, Some(height)) => Size {
+                width: (height * aspect_ratio).maybe_clamp(min_size.width, max_size.width),
+                height,
+            },
+            (None, None) => unreachable!(),
+        };
+        let size = size.map(|s| s.max(0.0));
+        return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
+    }
+
     // Clamp following rules in table at
     // https://www.w3.org/TR/CSS22/visudet.html#min-max-widths
     let size = match (width_violation, height_violation) {

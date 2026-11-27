@@ -77,3 +77,9 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
     percentage width or max-width contributes zero min-content width, also when measured
     in content-size mode.
 16. **`img[align=left|right]` floats** (`assets/default.css`), as in the HTML spec.
+17. **Replaced min/max with a specified size** (`src/layout/replaced.rs`). The
+    ratio-keeping min/max table (CSS 2.1 §10.4) ran even when width or height was set, so
+    a `min-width: 600px; height: 0` spacer became 600x600 and `width: 600px; max-height:
+    150px` 150x150. A specified axis is now clamped on its own and an auto axis follows it.
+18. **Percentage table heights** (`src/layout/table.rs`): kept, as a min-height, when the
+    table's parent has a fixed height (where they resolve); dropped otherwise (see 3).
