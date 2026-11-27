@@ -316,7 +316,7 @@ impl MailDocument {
         let root = base.root_element();
         let layout = root.final_layout();
         let box_bottom = layout.size.height + layout.margin.top + layout.margin.bottom;
-        let overflow_bottom = layout.location.y + layout.scrollable_overflow_rect.bottom;
+        let overflow_bottom = layout.location.y + layout.scrollable_overflow_rect.bottom();
         box_bottom.max(overflow_bottom).max(1.0).ceil()
     }
 
@@ -325,7 +325,7 @@ impl MailDocument {
     pub fn content_width(&self) -> f32 {
         let base: &BaseDocument = &self.doc;
         let layout = base.root_element().final_layout();
-        let right = layout.size.width.max(layout.scrollable_overflow_rect.right);
+        let right = layout.size.width.max(layout.scrollable_overflow_rect.right());
         if right <= self.width + 1.0 {
             self.width
         } else {

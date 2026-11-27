@@ -6,7 +6,7 @@
 //! shown on. Text over a background image or gradient is skipped (what is
 //! behind it isn't known without the image).
 
-use blitz_dom::{BaseDocument, Node, NodeId};
+use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeId};
 use style::color::{AbsoluteColor, ColorSpace};
 use style::values::computed::Overflow;
 
@@ -146,7 +146,7 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
 /// visible, not transparent, not tiny, and not inside a zero-size clip
 fn shown(doc: &BaseDocument, el: &Node) -> bool {
     let Some(style) = el.primary_styles() else { return false };
-    if style.clone_font_size().computed_size().px() < 4.0 {
+    if style.slow_clone_font_size().computed_size().px() < 4.0 {
         return false;
     }
     drop(style);
@@ -247,7 +247,7 @@ pub(crate) fn outline(doc: &BaseDocument, max_depth: usize) -> String {
                 l.location.y,
                 l.size.width,
                 l.size.height,
-                l.scrollable_overflow_rect.bottom,
+                l.scrollable_overflow_rect.bottom(),
                 indent = depth * 2
             ));
         }
