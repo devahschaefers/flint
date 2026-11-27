@@ -213,12 +213,16 @@ impl MailDocument {
         base.resolve(0.0);
     }
 
-    /// Content height in CSS pixels
+    /// Content height in CSS pixels: the document's scroll height. The root
+    /// box alone isn't enough, since mail that sets `html, body { height:
+    /// 100% }` sizes it to the (1px) first-pass viewport and overflows it.
     pub fn height(&self) -> f32 {
         let base: &BaseDocument = &self.doc;
         let root = base.root_element();
         let layout = root.final_layout();
-        (layout.size.height + layout.margin.top + layout.margin.bottom).max(1.0).ceil()
+        let box_bottom = layout.size.height + layout.margin.top + layout.margin.bottom;
+        let overflow_bottom = layout.location.y + layout.scrollable_overflow_rect.bottom;
+        box_bottom.max(overflow_bottom).max(1.0).ceil()
     }
 
     /// Width to paint in CSS pixels. Layout stays at the column width so mail
@@ -475,6 +479,15 @@ mod tests {
             let painted = worker.render(10 + n as u64, html, opts()).unwrap();
             assert!(painted.height >= 30.0, "case {n}: {}", painted.height);
         }
+    }
+
+    #[test]
+    fn measures_content_past_a_full_height_body() {
+        let html = "<html><head><style>html, body { height: 100%; margin: 0 }</style></head>\
+            <body><div style='height:300px'>tall</div><p style='margin:0;height:50px'>after</p></body></html>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(20, html.into(), opts()).unwrap();
+        assert_eq!(painted.height, 350.0);
     }
 
     #[test]
