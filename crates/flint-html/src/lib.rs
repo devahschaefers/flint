@@ -13,7 +13,7 @@
 pub mod audit;
 
 use anyhow::Result;
-use blitz_dom::{BaseDocument, DocumentConfig, UserAgentStylesheet};
+use blitz_dom::{BaseDocument, DocumentConfig, NodeId, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -51,21 +51,44 @@ pub const APP_GROUND: [u8; 3] = [0x15, 0x15, 0x15];
 /// Fetches a remote resource when remote content is allowed (http/https only)
 pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
+/// What the reader's page under mail looks like (sRGB) when mail is shown
+/// as its sender designed it
+pub const PAPER_GROUND: [u8; 3] = [0xff, 0xff, 0xff];
+
+/// Colors the app stylesheet gives text (body, quotes, links)
+const APP_TEXT_COLORS: [[u8; 3]; 3] = [[0xcc, 0xcc, 0xcc], [0x88, 0x88, 0x88], [0x6f, 0x9d, 0xf0]];
+
+/// Characters of hard-to-read text the app look may cause before it gives up on it
+const LOW_CONTRAST_TOLERANCE: usize = 3;
+
+/// Contrast the app gives text it recolors (WCAG AA for body text)
+const RECOLOR_CONTRAST: f32 = 4.5;
+
+/// How mail is shown
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    /// The app: mail in the dark reading look on [`APP_GROUND`] when it reads
+    /// well there, otherwise as its sender designed it on [`PAPER_GROUND`]
+    Adaptive,
+    /// Always the dark reading look, however it reads
+    Dark,
+    /// Always as the sender designed it: browser defaults, light scheme, on paper
+    Original,
+}
+
 pub struct RenderOptions {
     /// Layout width in CSS pixels (the message column)
     pub width: f32,
     /// Device pixels per CSS pixel (screen scale × interface zoom)
     pub scale: f32,
-    /// Extra user-agent CSS (the app's look for unstyled mail)
-    pub stylesheet: String,
     /// When set, remote images and stylesheets are fetched with it
     pub fetch: Option<Fetcher>,
-    /// Lay out in the dark color scheme (`prefers-color-scheme: dark`)
-    pub dark: bool,
+    pub appearance: Appearance,
 }
 
 pub struct Painted {
-    /// Premultiplied RGBA, `pixel_width × pixel_height`
+    /// Premultiplied RGBA, `pixel_width × pixel_height`; transparent where
+    /// the ground shows through
     pub rgba: Vec<u8>,
     pub pixel_width: u32,
     pub pixel_height: u32,
@@ -75,6 +98,8 @@ pub struct Painted {
     pub content_width: f32,
     /// Remote resources refused (0 when remote content was allowed)
     pub blocked: usize,
+    /// Shown as designed: put [`PAPER_GROUND`] behind it, not the app's ground
+    pub paper: bool,
 }
 
 /// Base URL of every message. Mail has no address of its own, and Blitz
@@ -174,32 +199,102 @@ pub struct MailDocument {
     net: Arc<MailNet>,
     width: f32,
     scale: f32,
-    dark: bool,
+    paper: bool,
+}
+
+/// Whether the dark reading look works for a laid-out document
+enum DarkVerdict {
+    Fine,
+    /// Only the mail's own text colors read badly on the app ground, and it
+    /// paints no backgrounds: those elements need lighter text
+    Recolor(Vec<(NodeId, [u8; 3])>),
+    /// It's designed for a light page
+    Paper,
 }
 
 impl MailDocument {
     pub fn new(html: &str, opts: &RenderOptions) -> Result<MailDocument> {
+        let html = as_html(html);
+        match opts.appearance {
+            Appearance::Original => Ok(Self::build(&html, opts, true)),
+            Appearance::Dark => Ok(Self::build(&html, opts, false)),
+            Appearance::Adaptive => {
+                let mut doc = Self::build(&html, opts, false);
+                match doc.dark_verdict() {
+                    DarkVerdict::Fine => return Ok(doc),
+                    DarkVerdict::Recolor(elements) => {
+                        doc.recolor(&elements);
+                        if matches!(doc.dark_verdict(), DarkVerdict::Fine) {
+                            return Ok(doc);
+                        }
+                    }
+                    DarkVerdict::Paper => {}
+                }
+                Ok(Self::build(&html, opts, true))
+            }
+        }
+    }
+
+    /// Parse and lay out in one look: dark (app stylesheet, dark scheme) or
+    /// paper (browser defaults, light scheme)
+    fn build(html: &str, opts: &RenderOptions, paper: bool) -> MailDocument {
         let net = Arc::new(MailNet { fetch: opts.fetch.clone(), blocked: AtomicUsize::new(0) });
-        let viewport = viewport(opts.width, 1.0, opts.scale, opts.dark);
+        let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet()];
+        if !paper {
+            ua_stylesheets.push(UserAgentStylesheet::parse(APP_STYLESHEET));
+        }
         let config = DocumentConfig {
-            viewport: Some(viewport),
-            ua_stylesheets: vec![
-                UserAgentStylesheet::default_sheet(),
-                UserAgentStylesheet::parse(&opts.stylesheet),
-            ],
+            viewport: Some(viewport(opts.width, 1.0, opts.scale, !paper)),
+            ua_stylesheets,
             net_provider: Some(net.clone() as Arc<dyn NetProvider>),
             base_url: Some(BASE_URL.to_string()),
             ..Default::default()
         };
-        let mut doc = HtmlDocument::from_html(&as_html(html), config);
+        let mut doc = HtmlDocument::from_html(html, config);
         let base: &mut BaseDocument = &mut doc;
         base.handle_messages();
         base.resolve(0.0);
-        let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, dark: opts.dark };
+        let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, paper };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
         this.set_viewport_height(h);
-        Ok(this)
+        this
+    }
+
+    fn dark_verdict(&self) -> DarkVerdict {
+        let audit = self.audit(APP_GROUND);
+        // Text the app look made hard to read: its text color on the mail's
+        // own background, or the mail's text color on the app's ground. Text
+        // whose color and background are both the sender's reads as designed.
+        let ours: Vec<&audit::LowRun> = audit
+            .low_runs
+            .iter()
+            .filter(|r| r.on_ground != APP_TEXT_COLORS.contains(&r.color))
+            .collect();
+        if ours.iter().map(|r| r.contrast.chars).sum::<usize>() < LOW_CONTRAST_TOLERANCE {
+            return DarkVerdict::Fine;
+        }
+        if audit.backgrounds > 0 || ours.iter().any(|r| !r.on_ground) {
+            return DarkVerdict::Paper;
+        }
+        let mut elements: Vec<(NodeId, [u8; 3])> = Vec::new();
+        for r in ours {
+            if !elements.iter().any(|(e, _)| *e == r.element) {
+                elements.push((r.element, readable_on(r.color, APP_GROUND)));
+            }
+        }
+        DarkVerdict::Recolor(elements)
+    }
+
+    /// Give elements new text colors and lay out again
+    fn recolor(&mut self, elements: &[(NodeId, [u8; 3])]) {
+        let base = self.base();
+        for (id, [r, g, b]) in elements {
+            base.set_style_property(*id, "color", &format!("#{r:02x}{g:02x}{b:02x}"));
+        }
+        base.resolve(0.0);
+        let h = self.height();
+        self.set_viewport_height(h);
     }
 
     fn base(&mut self) -> &mut BaseDocument {
@@ -207,7 +302,7 @@ impl MailDocument {
     }
 
     fn set_viewport_height(&mut self, height: f32) {
-        let vp = viewport(self.width, height.max(1.0), self.scale, self.dark);
+        let vp = viewport(self.width, height.max(1.0), self.scale, !self.paper);
         let base = self.base();
         base.set_viewport(vp);
         base.resolve(0.0);
@@ -243,6 +338,11 @@ impl MailDocument {
         audit::audit(&self.doc, ground)
     }
 
+    /// The element tree with each box's layout (no text), for debugging
+    pub fn outline(&self, max_depth: usize) -> String {
+        audit::outline(&self.doc, max_depth)
+    }
+
     pub fn blocked(&self) -> usize {
         self.net.blocked.load(Ordering::Relaxed)
     }
@@ -259,7 +359,12 @@ impl MailDocument {
             pw,
             ph,
         );
-        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked() }
+        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), paper: self.paper }
+    }
+
+    /// Shown as designed, on [`PAPER_GROUND`]
+    pub fn paper(&self) -> bool {
+        self.paper
     }
 
     /// The link under a point (CSS pixels from the body's top-left), if any
@@ -279,6 +384,68 @@ impl MailDocument {
         }
         None
     }
+}
+
+/// The color nearest `color` (same hue and saturation, lighter or darker)
+/// that reads at [`RECOLOR_CONTRAST`] against `ground`
+fn readable_on(color: [u8; 3], ground: [u8; 3]) -> [u8; 3] {
+    let f = |c: [u8; 3]| c.map(|v| v as f32 / 255.0);
+    let (h, s, l) = rgb_to_hsl(f(color));
+    let ground_dark = audit::contrast_ratio(f(ground), [0.0; 3]) < audit::contrast_ratio(f(ground), [1.0; 3]);
+    let mut l = l;
+    for _ in 0..100 {
+        let c = hsl_to_rgb(h, s, l);
+        if audit::contrast_ratio(c, f(ground)) >= RECOLOR_CONTRAST {
+            return c.map(|v| (v * 255.0).round() as u8);
+        }
+        l = if ground_dark { (l + 0.01).min(1.0) } else { (l - 0.01).max(0.0) };
+    }
+    if ground_dark { [0xcc; 3] } else { [0x22; 3] }
+}
+
+fn rgb_to_hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if max == min {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
+    if s == 0.0 {
+        return [l; 3];
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue = |mut t: f32| {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    [hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0)]
 }
 
 /// Mail is text/html, but `HtmlDocument::from_html` sniffs XHTML (an XML
@@ -390,7 +557,7 @@ mod tests {
     use super::*;
 
     fn opts() -> RenderOptions {
-        RenderOptions { width: 400.0, scale: 1.0, stylesheet: String::new(), fetch: None, dark: true }
+        RenderOptions { width: 400.0, scale: 1.0, fetch: None, appearance: Appearance::Adaptive }
     }
 
     #[test]
@@ -488,6 +655,78 @@ mod tests {
         let worker = HtmlWorker::spawn();
         let painted = worker.render(20, html.into(), opts()).unwrap();
         assert_eq!(painted.height, 350.0);
+    }
+
+    /// The straight (un-premultiplied) color of the brightest pixel in a painted area
+    fn brightest(p: &Painted, x0: u32, y0: u32, x1: u32, y1: u32) -> [u8; 3] {
+        let mut best = [0u8; 4];
+        for y in y0..y1.min(p.pixel_height) {
+            for x in x0..x1.min(p.pixel_width) {
+                let i = ((y * p.pixel_width + x) * 4) as usize;
+                let px = &p.rgba[i..i + 4];
+                if px[3] > 0 && px[..3].iter().map(|v| *v as u32).sum::<u32>() > best[..3].iter().map(|v| *v as u32).sum::<u32>() {
+                    best.copy_from_slice(px);
+                }
+            }
+        }
+        [best[0], best[1], best[2]]
+    }
+
+    #[test]
+    fn unstyled_mail_keeps_the_dark_look() {
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(30, "<p>Hi,</p><p>See you <b>Tuesday</b>.</p>".into(), opts()).unwrap();
+        assert!(!painted.paper);
+    }
+
+    #[test]
+    fn light_boxes_without_a_text_color_are_shown_on_paper() {
+        // The app's light body text would sit on the sender's near-white box
+        let html = "<div style='background:#f9f9f9;padding:10px'><p>Some news for you today.</p></div><p>Footer text</p>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(31, html.into(), opts()).unwrap();
+        assert!(painted.paper);
+    }
+
+    #[test]
+    fn dark_text_on_a_bare_page_is_lightened_and_stays_dark() {
+        // A plain message whose client set a near-black text color
+        let html = "<div style='color:#222222;font-size:20px'>Thanks for the update, see you soon.</div>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(32, html.into(), opts()).unwrap();
+        assert!(!painted.paper);
+        let ground = APP_GROUND.map(|v| v as f32 / 255.0);
+        let text = brightest(&painted, 0, 0, 400, 30).map(|v| v as f32 / 255.0);
+        assert!(audit::contrast_ratio(text, ground) >= 4.0, "text {text:?} reads on the ground");
+    }
+
+    #[test]
+    fn mail_designed_dark_stays_dark() {
+        let html = "<body style='background:#101820;margin:0'><div style='color:#e0e0e0;padding:10px'>Dark newsletter text here.</div></body>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(33, html.into(), opts()).unwrap();
+        assert!(!painted.paper);
+    }
+
+    #[test]
+    fn dark_text_with_backgrounds_of_its_own_is_shown_on_paper() {
+        // Designed for a white page: dark text, a colored button
+        let html = "<p style='color:#333'>Your order has shipped and is on its way.</p>\
+            <a style='background:#1a73e8;color:#fff;padding:8px'>Track</a>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(34, html.into(), opts()).unwrap();
+        assert!(painted.paper);
+    }
+
+    #[test]
+    fn readable_on_keeps_hue_and_reaches_contrast() {
+        let ground = APP_GROUND.map(|v| v as f32 / 255.0);
+        for c in [[0x22, 0x22, 0x22], [0x00, 0x00, 0x80], [0x80, 0x00, 0x00]] {
+            let r = readable_on(c, APP_GROUND).map(|v| v as f32 / 255.0);
+            assert!(audit::contrast_ratio(r, ground) >= RECOLOR_CONTRAST - 0.01, "{c:?} -> {r:?}");
+        }
+        let navy = readable_on([0x00, 0x00, 0x80], APP_GROUND);
+        assert!(navy[2] > navy[0] && navy[2] > navy[1], "stays blue: {navy:?}");
     }
 
     #[test]

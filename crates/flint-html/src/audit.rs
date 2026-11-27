@@ -23,8 +23,22 @@ pub struct Audit {
     pub over_image_chars: usize,
     /// Lowest contrast seen, with the text and background colors (sRGB 0–255)
     pub worst: Option<Contrast>,
-    /// Text runs under [`MIN_CONTRAST`], in document order: node id and contrast
-    pub low_runs: Vec<(NodeId, Contrast)>,
+    /// Text runs under [`MIN_CONTRAST`], in document order
+    pub low_runs: Vec<LowRun>,
+    /// Shown elements that paint a background color or image of their own
+    pub backgrounds: usize,
+}
+
+/// A text node that reads badly
+#[derive(Clone, Copy, Debug)]
+pub struct LowRun {
+    /// The element whose color the text takes
+    pub element: NodeId,
+    pub contrast: Contrast,
+    /// Its computed text color before compositing (sRGB 0–255)
+    pub color: [u8; 3],
+    /// Nothing but the ground is behind it (no background of the mail's own)
+    pub on_ground: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +103,9 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
             }
         }
         stack.extend(node.children.iter().rev().copied());
+        if node.element_data().is_some() && paints_background(node) && has_area(doc, node) && box_shown(doc, node) {
+            out.backgrounds += 1;
+        }
         let Some(text) = node.text_data() else { continue };
         let chars = text.content.chars().filter(|c| !c.is_whitespace()).count();
         if chars == 0 {
@@ -108,13 +125,15 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
             }
             Behind::Colors(layers) => layers,
         };
+        let on_ground = behind.is_empty();
         let bg = behind.iter().rev().fold(ground, |under, layer| over(*layer, under));
+        let color = to_u8([fg[0], fg[1], fg[2]]);
         let fg = over(fg, bg);
         let ratio = contrast_ratio(fg, bg);
         let c = Contrast { ratio, fg: to_u8(fg), bg: to_u8(bg), chars };
         if ratio < MIN_CONTRAST {
             out.low_contrast_chars += chars;
-            out.low_runs.push((id, c));
+            out.low_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
         }
         if out.worst.is_none_or(|w| ratio < w.ratio) {
             out.worst = Some(c);
@@ -127,10 +146,17 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
 /// visible, not transparent, not tiny, and not inside a zero-size clip
 fn shown(doc: &BaseDocument, el: &Node) -> bool {
     let Some(style) = el.primary_styles() else { return false };
-    if style.clone_visibility() != style::computed_values::visibility::T::Visible {
+    if style.clone_font_size().computed_size().px() < 4.0 {
         return false;
     }
-    if style.clone_font_size().computed_size().px() < 4.0 {
+    drop(style);
+    box_shown(doc, el)
+}
+
+/// Whether an element's box is rendered and visible (any size of text)
+fn box_shown(doc: &BaseDocument, el: &Node) -> bool {
+    let Some(style) = el.primary_styles() else { return false };
+    if style.clone_visibility() != style::computed_values::visibility::T::Visible {
         return false;
     }
     let mut node = Some(el);
@@ -153,6 +179,30 @@ fn shown(doc: &BaseDocument, el: &Node) -> bool {
     true
 }
 
+/// Whether a box covers some area. Inline boxes have no layout box of
+/// their own here, so they count when they hold text.
+fn has_area(doc: &BaseDocument, node: &Node) -> bool {
+    let inline = node.primary_styles().is_some_and(|s| s.clone_display().is_inline_flow());
+    if inline {
+        return has_text(doc, node);
+    }
+    let size = node.final_layout().size;
+    size.width >= 2.0 && size.height >= 2.0
+}
+
+fn has_text(doc: &BaseDocument, node: &Node) -> bool {
+    node.children.iter().filter_map(|c| doc.get_node(*c)).any(|c| {
+        c.text_data().is_some_and(|t| t.content.chars().any(|ch| !ch.is_whitespace())) || has_text(doc, c)
+    })
+}
+
+fn paints_background(node: &Node) -> bool {
+    let Some(s) = node.primary_styles() else { return false };
+    let bg = s.get_background();
+    bg.background_image.0.iter().any(|i| !matches!(i, style::values::computed::Image::None))
+        || rgba(&bg.background_color.resolve_to_absolute(&s.clone_color()))[3] > 0.0
+}
+
 fn behind(doc: &BaseDocument, el: &Node) -> Behind {
     let mut layers = Vec::new();
     let mut node = Some(el);
@@ -173,4 +223,37 @@ fn behind(doc: &BaseDocument, el: &Node) -> Behind {
         node = n.parent.and_then(|p| doc.get_node(p));
     }
     Behind::Colors(layers)
+}
+
+/// An outline of the element tree with each box's layout, for debugging
+/// renders: tag, id/class, display, position and size. No text content.
+pub(crate) fn outline(doc: &BaseDocument, max_depth: usize) -> String {
+    let mut out = String::new();
+    let mut stack = vec![(doc.root_node().id, 0usize)];
+    while let Some((id, depth)) = stack.pop() {
+        let Some(node) = doc.get_node(id) else { continue };
+        if let Some(el) = node.element_data() {
+            let name = &*el.name.local;
+            if matches!(name, "head" | "style" | "script" | "title" | "meta") {
+                continue;
+            }
+            let l = node.final_layout();
+            let display = node.primary_styles().map(|s| format!("{:?}", s.clone_display())).unwrap_or_else(|| "unstyled".into());
+            let class = el.attr(blitz_dom::local_name!("class")).map(|c| format!(".{}", c.split_whitespace().next().unwrap_or(""))).unwrap_or_default();
+            out.push_str(&format!(
+                "{:indent$}{name}{class} {display} @({:.0},{:.0}) {:.0}x{:.0} overflow_bottom={:.0}\n",
+                "",
+                l.location.x,
+                l.location.y,
+                l.size.width,
+                l.size.height,
+                l.scrollable_overflow_rect.bottom,
+                indent = depth * 2
+            ));
+        }
+        if depth < max_depth {
+            stack.extend(node.children.iter().rev().map(|c| (*c, depth + 1)));
+        }
+    }
+    out
 }

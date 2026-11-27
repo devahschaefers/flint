@@ -9,6 +9,9 @@
 //!   corpus diff <before> <after>        newly fixed / newly broken / still broken, by flag
 //!   corpus sheet <name> <ids-file> [--with <run>...] [--chrome <dir>]
 //!                                       side-by-side PNG sheets of renders
+//!   corpus compare <run> <chrome-dir>   score each `ref` render against a browser
+//!                                       reference (dev/reference.mjs), worst first
+//!   corpus outline <file.html> [depth] [light|dark]   the laid-out element tree
 //!
 //! Reports go to `$FLINT_CORPUS/runs/<name>.jsonl` and renders to
 //! `$FLINT_CORPUS/runs/<name>/{app,ref}/<id>.png`. Each message renders in its
@@ -23,7 +26,7 @@
 //!
 //! Flags: panic, timeout, error, blank, slow, oversized, low_contrast.
 
-use flint_html::{MailDocument, RenderOptions, APP_GROUND, APP_STYLESHEET};
+use flint_html::{Appearance, MailDocument, RenderOptions, APP_GROUND, PAPER_GROUND};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, Write};
@@ -46,6 +49,20 @@ const WHITE: [u8; 3] = [255, 255, 255];
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("");
+    if cmd == "outline" {
+        // corpus outline <file.html> [depth] [light]: the laid-out element tree
+        let html = String::from_utf8_lossy(&std::fs::read(&args[1]).expect("read")).into_owned();
+        let depth = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(12);
+        let appearance = match args.get(3).map(String::as_str) {
+            Some("light") => Appearance::Original,
+            Some("dark") => Appearance::Dark,
+            _ => Appearance::Adaptive,
+        };
+        let opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: None, appearance };
+        let doc = MailDocument::new(&html, &opts).expect("render");
+        print!("{}", doc.outline(depth));
+        return;
+    }
     if cmd == "one" {
         // Child: render one file, print one JSON line
         std::process::exit(one(&args[1..]));
@@ -58,6 +75,7 @@ fn main() {
         "run" => run(&corpus, &args[1..]),
         "diff" => diff(&corpus, &args[1..]),
         "sheet" => sheet(&corpus, &args[1..]),
+        "compare" => compare(&corpus, &args[1..]),
         _ => Err("usage: corpus run|diff|sheet ... (see the source header)".into()),
     };
     if let Err(e) = result {
@@ -235,7 +253,7 @@ fn one(args: &[String]) -> i32 {
 
     let mut flags: Vec<&str> = Vec::new();
     let t = Instant::now();
-    let opts = RenderOptions { width: WIDTH, scale, stylesheet: APP_STYLESHEET.to_string(), fetch: None, dark: true };
+    let opts = RenderOptions { width: WIDTH, scale, fetch: None, appearance: Appearance::Adaptive };
     let mut doc = match MailDocument::new(&html, &opts) {
         Ok(d) => d,
         Err(e) => {
@@ -246,15 +264,16 @@ fn one(args: &[String]) -> i32 {
     let layout_ms = t.elapsed().as_secs_f64() * 1000.0;
     let painted = doc.paint();
     let total_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let audit = doc.audit(APP_GROUND);
+    let ground = if painted.paper { PAPER_GROUND } else { APP_GROUND };
+    let audit = doc.audit(ground);
     let painted_any = painted.rgba.chunks_exact(4).any(|p| p[3] > 0);
-    let hash = fnv(&painted.rgba) ^ ((painted.pixel_width as u64) << 32 | painted.pixel_height as u64);
+    let hash = fnv(&painted.rgba) ^ ((painted.pixel_width as u64) << 32 | painted.pixel_height as u64) ^ painted.paper as u64;
     if let Some(p) = app_png {
-        save_png(&painted.rgba, painted.pixel_width, painted.pixel_height, APP_GROUND, p);
+        save_png(&painted.rgba, painted.pixel_width, painted.pixel_height, ground, p);
     }
 
     // The sender's design: same engine, no app styling, light scheme, white page
-    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, stylesheet: String::new(), fetch: None, dark: false };
+    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: None, appearance: Appearance::Original };
     let reference = MailDocument::new(&html, &ref_opts).ok().map(|mut d| {
         let audit = d.audit(WHITE);
         if let Some(p) = ref_png {
@@ -264,6 +283,8 @@ fn one(args: &[String]) -> i32 {
         (d.height(), audit)
     });
 
+    // Painted nothing at all; on paper, nothing but the background either
+    let painted_any = painted_any && !(painted.paper && audit.visible_chars > 0 && painted.rgba.chunks_exact(4).all(|p| p[3] == 0 || p[..3] == painted.rgba[..3]));
     if painted.height <= 1.0 || (!painted_any && audit.visible_chars > 0) {
         flags.push("blank");
     }
@@ -285,6 +306,7 @@ fn one(args: &[String]) -> i32 {
         "{}",
         json!({
             "flags": flags,
+            "paper": painted.paper,
             "height": painted.height,
             "width": painted.content_width,
             "ref_height": reference.as_ref().map(|r| r.0),
@@ -460,5 +482,70 @@ fn sheet(corpus: &Path, args: &[String]) -> Res<()> {
         }
     }
     eprintln!("sheets in {}", out_dir.display());
+    Ok(())
+}
+
+// ---------- compare ----------
+
+/// Grayscale thumbnail `w` px wide
+fn thumb(path: &Path, w: u32) -> Option<(image::GrayImage, u32)> {
+    let img = image::open(path).ok()?.to_luma8();
+    let full_h = img.height();
+    let h = ((img.height() as f32 * w as f32 / img.width().max(1) as f32).round() as u32).max(1);
+    Some((image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle), full_h))
+}
+
+/// Share of pixels that aren't (near) white
+fn ink(img: &image::GrayImage) -> f32 {
+    let n = img.pixels().filter(|p| p.0[0] < 235).count();
+    n as f32 / (img.width() * img.height()).max(1) as f32
+}
+
+/// How far each `ref` render (Blitz, sender's design on white) is from the
+/// browser's render of the same mail: height ratio, ink (non-white share) of
+/// each, and mean gray difference over the overlapping rows. Writes
+/// `runs/<run>-vs-chrome.jsonl`, worst first.
+fn compare(corpus: &Path, args: &[String]) -> Res<()> {
+    let run = args.first().ok_or("compare <run> <chrome-dir>")?;
+    let chrome = PathBuf::from(args.get(1).ok_or("compare <run> <chrome-dir>")?);
+    let runs = corpus.join("runs");
+    let report = load(corpus, run)?;
+    let mut rows = Vec::new();
+    for id in report.keys() {
+        let (Some((b, bh)), Some((c, ch))) = (thumb(&runs.join(run).join("ref").join(format!("{id}.png")), 140), thumb(&chrome.join(format!("{id}.png")), 140)) else {
+            continue;
+        };
+        let h = b.height().min(c.height());
+        let mut sum = 0u64;
+        for y in 0..h {
+            for x in 0..140 {
+                sum += (b.get_pixel(x, y).0[0] as i32 - c.get_pixel(x, y).0[0] as i32).unsigned_abs() as u64;
+            }
+        }
+        let diff = sum as f32 / (h.max(1) * 140) as f32 / 255.0;
+        let ratio = bh as f32 / ch.max(1) as f32;
+        let (ib, ic) = (ink(&b), ink(&c));
+        // Height mismatch dominates; a lost-content render (little ink where
+        // the browser has plenty) and pixel difference add to it
+        let score = ratio.ln().abs() + diff * 2.0 + (ic - ib).max(0.0) * 2.0;
+        rows.push((score, json!({"id": id, "score": score, "blitz_h": bh, "chrome_h": ch, "ratio": ratio, "diff": diff, "ink_blitz": ib, "ink_chrome": ic})));
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let out = runs.join(format!("{run}-vs-chrome.jsonl"));
+    let mut f = std::fs::File::create(&out)?;
+    for (_, v) in &rows {
+        writeln!(f, "{v}")?;
+    }
+    let n = rows.len().max(1) as f32;
+    let off = |t: f32| rows.iter().filter(|(_, v)| (v["ratio"].as_f64().unwrap_or(1.0) as f32).ln().abs() > t).count();
+    eprintln!(
+        "{} compared; height off by >10%: {}, >25%: {}, >50%: {}; mean score {:.3}\n{}",
+        rows.len(),
+        off(0.0953),
+        off(0.2231),
+        off(0.4055),
+        rows.iter().map(|r| r.0).sum::<f32>() / n,
+        out.display()
+    );
     Ok(())
 }

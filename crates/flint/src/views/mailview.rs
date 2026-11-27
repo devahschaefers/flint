@@ -10,7 +10,7 @@
 use crate::app::*;
 use crate::theme::*;
 use crate::zoom::px;
-use flint_html::{Fetcher, HtmlWorker, RenderOptions, APP_STYLESHEET};
+use flint_html::{Appearance, Fetcher, HtmlWorker, RenderOptions, PAPER_GROUND};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -44,6 +44,8 @@ pub struct HtmlBody {
     /// Painted width, CSS px (past the column when the mail is fixed-width)
     content_width: f32,
     blocked: usize,
+    /// Shown as its sender designed it, on a light page
+    paper: bool,
     shown: Option<Target>,
     in_flight: Option<Target>,
     failed: bool,
@@ -60,6 +62,7 @@ impl HtmlBody {
             height: 0.0,
             content_width: 0.0,
             blocked: 0,
+            paper: false,
             shown: None,
             in_flight: None,
             failed: false,
@@ -134,13 +137,12 @@ impl FlintApp {
             let opts = RenderOptions {
                 width: target.width,
                 scale: target.scale,
-                stylesheet: APP_STYLESHEET.to_string(),
-                dark: true,
                 fetch: target.allow_images.then(image_fetcher),
+                appearance: Appearance::Adaptive,
             };
             worker.render(doc_id, html.to_string(), opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
-                (image, p.height, p.content_width, p.blocked)
+                (image, p.height, p.content_width, p.blocked, p.paper)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -149,8 +151,9 @@ impl FlintApp {
                 let Some(body) = this.html_body_mut(&key) else { return };
                 body.in_flight = None;
                 match result {
-                    Ok((Some(image), height, content_width, blocked)) => {
+                    Ok((Some(image), height, content_width, blocked, paper)) => {
                         body.image = Some(image);
+                        body.paper = paper;
                         body.height = height;
                         body.content_width = content_width;
                         body.blocked = blocked;
@@ -191,12 +194,18 @@ impl FlintApp {
         let doc_id = body.doc_id;
         let rendered_width = body.content_width;
         let overflows = body.content_width > shown.width;
+        let paper = body.paper;
 
         let page = div()
                 .id(("mail-html", doc_id as usize))
                 .relative()
                 .w(logical_w)
                 .h(logical_h)
+                // Mail designed for a light page gets one, as its sender saw it
+                .when(paper, |d| {
+                    let [r, g, b] = PAPER_GROUND;
+                    d.bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32)).rounded(px(6.))
+                })
                 .child(img(ImageSource::Render(image)).size_full())
                 .child(
                     canvas(move |b, _, _| paint_bounds.set(b), |_, _, _, _| {})
