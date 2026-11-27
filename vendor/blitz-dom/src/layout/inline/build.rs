@@ -28,6 +28,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout: &mut TextLayout,
     scale: f32,
     inline_context_root_node_id: NodeId,
+    line_height_quirk: crate::LineHeightQuirk,
 ) {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
@@ -37,13 +38,24 @@ pub(crate) fn build_inline_layout_into(
             .and_then(|parent_id| nodes[parent_id].primary_styles())
     });
 
-    let parley_style = root_node_style
+    let mut parley_style = root_node_style
         .as_ref()
         .map(|s| stylo_to_parley::style(inline_context_root_node_id, s))
         .unwrap_or_else(|| parley::TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             ..Default::default()
         });
+
+    // [flint] Quirks mode: a line box with replaced boxes but no text is as
+    // tall as its boxes, without the strut's descent below the baseline
+    let strutless = match line_height_quirk {
+        crate::LineHeightQuirk::Off => false,
+        crate::LineHeightQuirk::ReplacedOnly => !has_visible_text(nodes, inline_context_root_node_id),
+        crate::LineHeightQuirk::NoDirectText => !has_direct_text(nodes, inline_context_root_node_id),
+    };
+    if strutless {
+        parley_style.line_height = parley::LineHeight::Absolute(0.0);
+    }
 
     // Create a parley tree builder
     let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
@@ -320,4 +332,56 @@ pub(crate) fn build_inline_layout_into(
             NodeData::Document(_) => unreachable!(),
         }
     }
+}
+
+/// [flint] Whether a block holds text (other than collapsible whitespace)
+/// directly rather than inside inline elements, or a list marker
+fn has_direct_text(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
+    let node = &nodes[node_id];
+    node.element_data().is_some_and(|el| el.list_item_data.is_some())
+        || node.before().is_some()
+        || node.after().is_some()
+        || node.children.iter().any(|child_id| {
+            match &nodes[*child_id].data {
+                crate::NodeData::Text(text) => text.content.chars().any(|c| !is_collapsible_space(c)),
+                // A line break gives its line the strut
+                crate::NodeData::Element(el) => &*el.name.local == "br",
+                _ => false,
+            }
+        })
+}
+
+/// [flint] Whether an inline formatting context holds any text other than
+/// collapsible whitespace (or a list marker), looking through inline elements
+fn has_visible_text(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
+    let node = &nodes[node_id];
+    if node
+        .element_data()
+        .is_some_and(|el| el.list_item_data.is_some())
+    {
+        return true;
+    }
+    node.children.iter().any(|child_id| {
+        let child = &nodes[*child_id];
+        match &child.data {
+            crate::NodeData::Text(text) => text.content.chars().any(|c| !is_collapsible_space(c)),
+            crate::NodeData::Element(el) => {
+                // Replaced boxes don't count; anything else may hold text
+                if &*el.name.local == "br" {
+                    return true;
+                }
+                let replaced = matches!(
+                    &*el.name.local,
+                    "img" | "svg" | "video" | "canvas" | "iframe" | "input" | "object" | "embed"
+                );
+                !replaced && (child.before().is_some() || child.after().is_some() || has_visible_text(nodes, *child_id))
+            }
+            _ => false,
+        }
+    })
+}
+
+/// [flint] Whitespace that collapses away (not U+00A0, which is text)
+fn is_collapsible_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')
 }

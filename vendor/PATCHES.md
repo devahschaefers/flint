@@ -26,3 +26,9 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
    percentage height doesn't resolve in browsers; resolving it against the stretched cell
    made every nested `height="100%"` table as tall as its row, stacking into thousands of
    px of empty space.
+4. **Line height quirk** (`src/document.rs` `LineHeightQuirk` + `set_line_height_quirk`,
+   `src/layout/inline/build.rs`). Blitz lays everything out in standards mode. In quirks
+   mode a block's strut only counts when it holds text (or a `<br>`) directly; in
+   limited-quirks mode a line of nothing but images has no strut, so sliced images in table
+   cells meet without gaps (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>).
+   The embedder picks the mode; flint-html derives it from the doctype.

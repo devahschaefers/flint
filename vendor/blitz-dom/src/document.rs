@@ -248,6 +248,21 @@ pub(crate) struct ResizeObserverEntry {
     pub(crate) last_size: Option<BlitzResizeEvent>,
 }
 
+/// [flint] Which line height calculation a document uses
+/// (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineHeightQuirk {
+    /// Standards mode: every line box starts from the block's strut
+    #[default]
+    Off,
+    /// Limited-quirks mode: a line box holding only replaced boxes (images)
+    /// and no text has no strut, so an image alone in a cell leaves no gap
+    ReplacedOnly,
+    /// Quirks mode: the block's strut only counts when the block holds text
+    /// directly; text in inline elements sizes lines by its own font
+    NoDirectText,
+}
+
 pub struct BaseDocument {
     /// ID of the document
     id: usize,
@@ -257,6 +272,8 @@ pub struct BaseDocument {
     pub(crate) url: DocumentUrl,
     // Devtool settings. Currently used to render debug overlays
     pub(crate) devtool_settings: DevtoolSettings,
+    /// [flint] The quirks-mode line height calculation (see [`LineHeightQuirk`])
+    pub(crate) line_height_quirk: LineHeightQuirk,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
@@ -544,6 +561,7 @@ impl BaseDocument {
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
+            line_height_quirk: LineHeightQuirk::Off,
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
@@ -672,6 +690,11 @@ impl BaseDocument {
     }
 
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
+    /// [flint] Apply the quirks-mode line height calculation (see the field)
+    pub fn set_line_height_quirk(&mut self, quirk: LineHeightQuirk) {
+        self.line_height_quirk = quirk;
+    }
+
     pub fn set_base_url(&mut self, url: &str) {
         self.url = DocumentUrl::from(Url::parse(url).unwrap());
     }
