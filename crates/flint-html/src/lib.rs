@@ -191,7 +191,7 @@ impl MailDocument {
             base_url: Some(BASE_URL.to_string()),
             ..Default::default()
         };
-        let mut doc = HtmlDocument::from_html(html, config);
+        let mut doc = HtmlDocument::from_html(&as_html(html), config);
         let base: &mut BaseDocument = &mut doc;
         base.handle_messages();
         base.resolve(0.0);
@@ -275,6 +275,19 @@ impl MailDocument {
         }
         None
     }
+}
+
+/// Mail is text/html, but `HtmlDocument::from_html` sniffs XHTML (an XML
+/// declaration, an XHTML doctype line, or an XHTML namespace on a leading
+/// `<html>`) and parses that as XML, where an unclosed `<img>` or `<br>`
+/// swallows the rest of the mail. The sniff only looks at how the text
+/// starts, so a leading empty comment sends everything through html5ever.
+fn as_html(html: &str) -> String {
+    let html = html.trim_start_matches('\u{feff}');
+    let mut out = String::with_capacity(html.len() + 7);
+    out.push_str("<!---->");
+    out.push_str(html);
+    out
 }
 
 fn viewport(width: f32, height: f32, scale: f32, dark: bool) -> Viewport {
@@ -441,6 +454,27 @@ mod tests {
         let fetch: Fetcher = Arc::new(|_| None);
         let painted = worker.render(7, html.into(), RenderOptions { fetch: Some(fetch), ..opts() }).unwrap();
         assert!(painted.height > 40.0, "laid out, not held at 1px: {}", painted.height);
+    }
+
+    #[test]
+    fn xhtml_mail_parses_as_html() {
+        // In XML the unclosed <img> would own the paragraph, hidden with it
+        let body = "<body style='margin:0'><img src='https://t.example/p.gif' width='1' height='1' style='display:none'>\
+            <p style='margin:0;height:30px'>visible</p></body></html>";
+        let doctype = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">\n";
+        let worker = HtmlWorker::spawn();
+        for (n, html) in [
+            format!("{doctype}<html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head>{body}"),
+            format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html><head></head>{body}"),
+            format!("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head>{body}"),
+            format!("\u{feff}<html xmlns='http://www.w3.org/1999/xhtml'><head></head>{body}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let painted = worker.render(10 + n as u64, html, opts()).unwrap();
+            assert!(painted.height >= 30.0, "case {n}: {}", painted.height);
+        }
     }
 
     #[test]

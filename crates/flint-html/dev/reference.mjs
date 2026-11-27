@@ -50,7 +50,7 @@ const browser = await chromium.launch({
   args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=127.0.0.1:9", "--disable-background-networking"],
 });
 const context = await browser.newContext({
-  viewport: { width, height: 600 },
+  viewport: { width, height: 100 },
   deviceScaleFactor: 1,
   javaScriptEnabled: false,
   colorScheme: "light",
@@ -79,7 +79,7 @@ async function worker() {
       const w = Math.min(Math.max(size.w, width), 4000);
       await page.setViewportSize({ width, height: h });
       await page.screenshot({ path: out, clip: { x: 0, y: 0, width: w, height: h }, timeout: 30000 });
-      await page.setViewportSize({ width, height: 600 });
+      await page.setViewportSize({ width, height: 100 });
       console.log(JSON.stringify({ id, width: size.w, height: size.h, ms: Date.now() - t }));
     } catch (e) {
       console.log(JSON.stringify({ id, error: String(e).slice(0, 200) }));
