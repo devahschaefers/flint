@@ -4,14 +4,15 @@
 //! fetched, and counted. Blitz requests an image while it parses, before any
 //! style is computed, so they are recognised from the markup:
 //!
-//! - an `<img>` sized 2px or less by its attributes or inline style,
-//! - an `<img>` hidden by its inline style (`display: none`,
-//!   `visibility: hidden`, `opacity: 0`, `max-height: 0`...),
-//! - any image whose URL has a known open-tracking path, wherever it's used
-//!   (a background, a hidden `<img>` inside a hidden container).
+//! - an `<img>` sized 2px or less by its attributes or inline style, unless
+//!   the same image is also shown at size elsewhere in the message,
+//! - any image whose URL has a known open-tracking path or host.
 //!
-//! Visible images that happen to come from a mailer's tracking domain are kept:
-//! blocking by host alone would also drop logos and photos served from it.
+//! Hiding alone isn't a signal: mail hides one of two copies of an image
+//! inline and shows it again from its stylesheet (mobile and desktop
+//! variants), and hidden pixels are 1x1 anyway. Images from a mailer's
+//! tracking domain are kept too: blocking by host alone would also drop logos
+//! and photos served from it.
 
 use std::collections::HashSet;
 
@@ -56,6 +57,8 @@ const TRACKING_HOSTS: &[&str] = &[
 /// source (with `&amp;` decoded)
 pub fn tracking_images(html: &str) -> HashSet<String> {
     let mut out = HashSet::new();
+    let mut small_or_hidden = HashSet::new();
+    let mut shown = HashSet::new();
     let lower = html.to_ascii_lowercase();
     let mut at = 0;
     while let Some(i) = lower[at..].find("<img") {
@@ -70,15 +73,17 @@ pub fn tracking_images(html: &str) -> HashSet<String> {
             let css_px = css_value(&style, dim).and_then(|v| px(&v));
             css_px.or(attr_px).is_some_and(|v| v <= 2.0)
         };
-        let hidden = css_value(&style, "display").is_some_and(|v| v.starts_with("none"))
-            || css_value(&style, "visibility").is_some_and(|v| v.starts_with("hidden"))
-            || css_value(&style, "opacity").and_then(|v| v.trim_end_matches("!important").trim().parse::<f32>().ok()).is_some_and(|o| o == 0.0)
-            || css_value(&style, "max-height").and_then(|v| px(&v)).is_some_and(|v| v == 0.0)
-            || css_value(&style, "max-width").and_then(|v| px(&v)).is_some_and(|v| v == 0.0);
-        if (tiny("width") && tiny("height")) || hidden || is_tracking_url(&src) {
+        if is_tracking_url(&src) {
             out.insert(src);
+        } else if tiny("width") && tiny("height") {
+            small_or_hidden.insert(src);
+        } else {
+            shown.insert(src);
         }
     }
+    // A mail often carries the same image twice, one copy hidden (a mobile or
+    // desktop variant): a URL that's also shown at size isn't a pixel
+    out.extend(small_or_hidden.into_iter().filter(|src| !shown.contains(src)));
     out
 }
 
@@ -148,15 +153,18 @@ mod tests {
             <img src="https://a.example/logo.png" width="120" height="40">
             <img src="https://a.example/spacer.gif" width="1" height="20">
             <img src="https://a.example/wide.png" width="100%" height="1">
+            <img src="https://a.example/hero.jpg" width="1" height="1">
+            <img src="https://a.example/hero.jpg" width="600">
         "#;
         let found = tracking_images(html);
         assert!(found.contains("https://a.example/p.gif"));
         assert!(found.contains("https://a.example/q.gif"));
-        assert!(found.contains("https://a.example/hidden.png"));
+        assert!(!found.contains("https://a.example/hidden.png"), "may be shown by the stylesheet");
         assert!(found.contains("https://news.example/track/open?u=1&id=2"));
         assert!(found.contains("https://t.yesware.com/x.gif"));
         assert!(!found.contains("https://a.example/logo.png"));
         assert!(!found.contains("https://a.example/spacer.gif"), "a 1x20 spacer shapes the layout");
         assert!(!found.contains("https://a.example/wide.png"));
+        assert!(!found.contains("https://a.example/hero.jpg"));
     }
 }

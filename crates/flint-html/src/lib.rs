@@ -238,11 +238,11 @@ pub struct MailDocument {
 /// Whether the dark reading look works for a laid-out document
 enum DarkVerdict {
     Fine,
-    /// Only the mail's own text colors read badly on the app ground, and it
-    /// paints no backgrounds: those elements need lighter text
+    /// The only text that reads badly is the mail's own colour on the app's
+    /// ground, and it paints no backgrounds: those elements need lighter text
     Recolor(Vec<(NodeId, [u8; 3])>),
-    /// It's designed for a light page
-    Paper,
+    /// Text reads badly: compare with the mail as designed
+    Compare,
 }
 
 impl MailDocument {
@@ -261,9 +261,15 @@ impl MailDocument {
                             return Ok(doc);
                         }
                     }
-                    DarkVerdict::Paper => {}
+                    DarkVerdict::Compare => {}
                 }
-                Ok(Self::build(&html, opts, true))
+                // Some text reads badly in the dark look: show the mail as
+                // designed unless that reads no better (text a sender hides on
+                // purpose, the same colour as its background, is low in both)
+                let paper = Self::build(&html, opts, true);
+                let dark_low = doc.audit(APP_GROUND).low_contrast_chars;
+                let paper_low = paper.audit(PAPER_GROUND).low_contrast_chars;
+                Ok(if paper_low < dark_low { paper } else { doc })
             }
         }
     }
@@ -307,22 +313,18 @@ impl MailDocument {
 
     fn dark_verdict(&self) -> DarkVerdict {
         let audit = self.audit(APP_GROUND);
-        // Text the app look made hard to read: its text color on the mail's
-        // own background, or the mail's text color on the app's ground. Text
-        // whose color and background are both the sender's reads as designed.
-        let ours: Vec<&audit::LowRun> = audit
-            .low_runs
-            .iter()
-            .filter(|r| r.on_ground != APP_TEXT_COLORS.contains(&r.color))
-            .collect();
-        if ours.iter().map(|r| r.contrast.chars).sum::<usize>() < LOW_CONTRAST_TOLERANCE {
+        if audit.low_contrast_chars < LOW_CONTRAST_TOLERANCE {
             return DarkVerdict::Fine;
         }
-        if audit.backgrounds > 0 || ours.iter().any(|r| !r.on_ground) {
-            return DarkVerdict::Paper;
+        // Plain mail whose client set a dark text colour: the mail's colour on
+        // the app's ground, nothing of its own behind it, no backgrounds at all
+        let only_dark_text = audit.backgrounds == 0
+            && audit.low_runs.iter().all(|r| r.on_ground && !APP_TEXT_COLORS.contains(&r.color));
+        if !only_dark_text {
+            return DarkVerdict::Compare;
         }
         let mut elements: Vec<(NodeId, [u8; 3])> = Vec::new();
-        for r in ours {
+        for r in &audit.low_runs {
             if !elements.iter().any(|(e, _)| *e == r.element) {
                 elements.push((r.element, readable_on(r.color, APP_GROUND)));
             }
@@ -797,6 +799,22 @@ mod tests {
         let worker = HtmlWorker::spawn();
         let painted = worker.render(34, html.into(), opts()).unwrap();
         assert!(painted.paper);
+    }
+
+    #[test]
+    fn a_dark_mode_of_the_senders_that_reads_badly_is_shown_on_paper() {
+        let html = "<style>@media (prefers-color-scheme: dark) { .x { color: #333333; background: #111111 } }</style>\
+            <div class=x>Some text in the sender's own dark mode.</div>";
+        let worker = HtmlWorker::spawn();
+        assert!(worker.render(35, html.into(), opts()).unwrap().paper);
+    }
+
+    #[test]
+    fn text_hidden_on_purpose_does_not_force_paper() {
+        // White on white in the sender's design reads no better on paper
+        let html = "<p>Hello there, a plain note.</p><div style='background:#ffffff;color:#ffffff'>hidden preview text</div>";
+        let worker = HtmlWorker::spawn();
+        assert!(!worker.render(36, html.into(), opts()).unwrap().paper);
     }
 
     #[test]
