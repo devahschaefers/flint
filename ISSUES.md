@@ -11,7 +11,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   URL that can't be a base). The panic kills the single `mail-html` worker thread, so every
   HTML body after it fails and falls back to the old document view until restart. Fix: give
   every document a base URL that can't be fetched, and catch panics per job in the worker.
-  Found by the render corpus (2 in the first 300 of the sample). `crates/flint-html/src/lib.rs`.
+  Found by the render corpus (23 of the 3,039-message sample). `crates/flint-html/src/lib.rs`.
 - **High** — GPUI app: HTML mail with a `<link rel=stylesheet>` in its `<head>` (Google
   Fonts and similar) renders blank. `MailNet` drops refused requests without ever calling the
   handler, and Blitz treats head stylesheets as render-blocking, so `resolve` returns early
