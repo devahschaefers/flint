@@ -22,3 +22,7 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
    `html, body { height: 100% }`, and the body is first laid out in a 1px viewport) cut the
    table off and everything in it was clipped away. It is now the table's min-height, as
    in CSS 2.1 §17.5.3.
+3. **Percentage table heights are ignored** (same place). Inside an auto-height cell a
+   percentage height doesn't resolve in browsers; resolving it against the stretched cell
+   made every nested `height="100%"` table as tall as its row, stacking into thousands of
+   px of empty space.

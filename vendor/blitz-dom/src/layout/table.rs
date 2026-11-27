@@ -227,6 +227,12 @@ pub(crate) fn build_table_context(
     // [flint] A table's `height` is a minimum: the table grows to fit its rows
     // (CSS 2.1 §17.5.3). As a fixed size, `height: 100%` against a short
     // containing block cut the table off and hid everything in it.
+    // A percentage height is dropped: inside an auto-height cell it doesn't
+    // resolve in browsers either, and resolving it against a stretched cell
+    // made every nested `height=100%` table as tall as its row.
+    if style.size.height.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
+        style.size.height = taffy::Dimension::auto();
+    }
     if !style.size.height.is_auto() {
         if style.min_size.height.is_auto() {
             // SAFETY: both wrap a CompactLength; a height is a length,
