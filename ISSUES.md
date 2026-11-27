@@ -5,45 +5,11 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
-- **High** — GPUI app: mail that references a resource by a relative or scheme-relative
-  URL (`/etc.clientlibs/main.min.css`, `//fonts.googleapis.com/css?...`) panics Blitz in
-  `BaseDocument::resolve_url`, because the document has no base URL (it ends up a `data:`
-  URL that can't be a base). The panic kills the single `mail-html` worker thread, so every
-  HTML body after it fails and falls back to the old document view until restart. Fix: give
-  every document a base URL that can't be fetched, and catch panics per job in the worker.
-  Found by the render corpus (23 of the 3,039-message sample). `crates/flint-html/src/lib.rs`.
-- **High** — GPUI app: HTML mail with a `<link rel=stylesheet>` in its `<head>` (Google
-  Fonts and similar) renders blank. `MailNet` drops refused requests without ever calling the
-  handler, and Blitz treats head stylesheets as render-blocking, so `resolve` returns early
-  forever and the body lays out 1px tall. A failed fetch after "Load images" does the same.
-  Fix: answer every request, with empty bytes when refused or failed. About 20% of recent
-  HTML mail (83 of 400 sampled), e.g. AMC order confirmations. `crates/flint-html/src/lib.rs`.
-- **High** — GPUI app: HTML mail whose first line mentions XHTML (an XHTML or HTML 4 doctype
-  with `xmlns="http://www.w3.org/1999/xhtml"` on the same line), or whose root `<html>`
-  declares that namespace, is sniffed by `HtmlDocument::from_html` and parsed as XML. Any
-  unclosed `<img>`/`<br>` then swallows the rest of the mail as its children; a hidden
-  tracking pixel at the top hides everything. Mail is text/html, so it should always go
-  through html5ever (a leading `<!---->` defeats the sniff). 34 of 400 sampled, e.g. Guitar
-  World. `crates/flint-html/src/lib.rs`.
-- **High** — GPUI app: `MailDocument::height` measures the root box, so mail that sets
-  `html, body { height: 100% }` is as tall as the 1px first-pass viewport and its content is
-  cut off. Measure the scroll height (`scrollable_overflow_rect.bottom`) instead. Hidden
-  behind the XHTML bug in the Guitar World mail. `crates/flint-html/src/lib.rs`.
-- **Medium** — GPUI app: mail that colors some backgrounds but not its text renders light
-  on light. The app stylesheet sets `body { color: #cccccc }` for dark mode, so a box the
-  sender gave `background: #f9f9f9` (and no text color) shows pale gray text on near-white,
-  e.g. the SWElist daily email. Either render such mail on its own light ground or adapt its
-  colors for dark mode (Spark does the latter). `crates/flint/src/views/mailview.rs`.
 - **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
   toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts
   saved as rich HTML by older builds are converted back to Markdown on open (lossy for markup
   the converter doesn't know). `crates/flint/src/views/editor.rs`, `util/mailhtml.rs`.
-- ~~**Medium** — GPUI app: mail HTML goes through GPUI Kit's text view, a document renderer,
-  not a browser. Layout tables are flattened to blocks, CSS is ignored, and inline `<code>` is
-  unwrapped to plain text because the text view (0.9) paints it as a box over the whole
-  paragraph. Newsletters read as a single column of text and images.
-  `crates/flint/src/util/mailhtml.rs`.~~ Replaced by the Blitz renderer (688df86).
 - **Medium** — GPUI app: HTML bodies are painted images (Blitz → pixels), so their text
   can't be selected or copied, links show no pointer cursor or hover state, and there is no
   find-in-message. Hit-testing already works (clicks open links), so selection is the next
@@ -52,9 +18,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   quitting loses it (saving it as a Gmail draft would fix that). Sideways scrolling in wide
   mail is checked with an injected wheel event, since computer use can't send horizontal
   scrolls; a real trackpad hasn't exercised it. `crates/flint/src/views/thread.rs`.
-- **Low** — GPUI app: mail that sets a dark text color without its own background reads dark
-  on the dark ground. Needs a contrast pass, or a
-  light page behind such mail. `crates/flint/src/views/mailview.rs`.
 - **Low** — GPUI app: Blitz is slow in debug builds (100–300 ms per message, first one
   includes system font loading); `cargo run -p flint --release` is the fast path.
 - **Low** — GPUI app: lists render every loaded row (a scrolling div, 50 rows per page
@@ -80,9 +43,6 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Low** — Full resync after history expiry fetches at most 2,000 newest missing messages
   (`RESYNC_NEW_CAP`); a longer gap leaves holes until the next pass. It also still fetches
   them with `format=full` rather than metadata-first like backfill. `crates/flint-core/src/sync.rs`.
-- ~~**Low** — A build still on schema v2 (any worktree behind main) that opens the shared
-  `mail.db` writes `user_version = 2` back and stores new mail as plain TEXT without FTS
-  entries; it also reads compacted bodies as raw BLOBs.~~ Those Electron builds are gone. `31e9e75`
 - **Low** — `WireMessage` carries no body state, so the UI cannot tell an empty body from
   one not fetched yet. Threads fetch on open, so the gap only shows while a fresh account's
   phase-2 backfill is still running. `crates/flint-core/src/types.rs`.
@@ -91,14 +51,54 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - **Low** — `has_own_reply` counts draft replies as answering the parent, while
   `cancel_send(as_draft)` un-answers it. Pick one. `crates/flint-core/src/db/`,
   `crates/flint-core/src/outbox.rs`.
-- ~~**Low** — The IPC sender check's rejection paths (foreign frame / other origin) are
-  verified by reading only; nothing in the app can produce such a sender to test against.~~
-  The IPC layer went with the Electron app. `31e9e75`
 - **Low** — The reply composer never shows who it is replying to until sent.
   `crates/flint/src/views/thread.rs`.
 
 ## Fixed
 
+- ~~**High** — GPUI app: mail that references a resource by a relative or scheme-relative
+  URL (`/etc.clientlibs/main.min.css`, `//fonts.googleapis.com/css?...`) panics Blitz in
+  `BaseDocument::resolve_url`, because the document has no base URL (it ends up a `data:`
+  URL that can't be a base). The panic kills the single `mail-html` worker thread, so every
+  HTML body after it fails and falls back to the old document view until restart. Fix: give
+  every document a base URL that can't be fetched, and catch panics per job in the worker.
+  Found by the render corpus (23 of the 3,039-message sample). `crates/flint-html/src/lib.rs`.~~ Every document has the unfetchable base `https://flint.invalid/` and the worker catches panics per job. `290e140`
+- ~~**High** — GPUI app: HTML mail with a `<link rel=stylesheet>` in its `<head>` (Google
+  Fonts and similar) renders blank. `MailNet` drops refused requests without ever calling the
+  handler, and Blitz treats head stylesheets as render-blocking, so `resolve` returns early
+  forever and the body lays out 1px tall. A failed fetch after "Load images" does the same.
+  Fix: answer every request, with empty bytes when refused or failed. About 20% of recent
+  HTML mail (83 of 400 sampled), e.g. AMC order confirmations. `crates/flint-html/src/lib.rs`.~~ Every request is answered, with empty bytes when refused or failed. `a320cee`
+- ~~**High** — GPUI app: HTML mail whose first line mentions XHTML (an XHTML or HTML 4 doctype
+  with `xmlns="http://www.w3.org/1999/xhtml"` on the same line), or whose root `<html>`
+  declares that namespace, is sniffed by `HtmlDocument::from_html` and parsed as XML. Any
+  unclosed `<img>`/`<br>` then swallows the rest of the mail as its children; a hidden
+  tracking pixel at the top hides everything. Mail is text/html, so it should always go
+  through html5ever (a leading `<!---->` defeats the sniff). 34 of 400 sampled, e.g. Guitar
+  World. `crates/flint-html/src/lib.rs`.~~ A leading empty comment defeats the sniff; mail always goes through html5ever. `fb96dd4`
+- ~~**High** — GPUI app: `MailDocument::height` measures the root box, so mail that sets
+  `html, body { height: 100% }` is as tall as the 1px first-pass viewport and its content is
+  cut off. Measure the scroll height (`scrollable_overflow_rect.bottom`) instead. Hidden
+  behind the XHTML bug in the Guitar World mail. `crates/flint-html/src/lib.rs`.~~ `eac57ad`
+- ~~**Medium** — GPUI app: mail that colors some backgrounds but not its text renders light
+  on light. The app stylesheet sets `body { color: #cccccc }` for dark mode, so a box the
+  sender gave `background: #f9f9f9` (and no text color) shows pale gray text on near-white,
+  e.g. the SWElist daily email. Either render such mail on its own light ground or adapt its
+  colors for dark mode (Spark does the latter). `crates/flint/src/views/mailview.rs`.~~ Mail that reads badly in the dark look is shown as designed on a white page; plain mail with only a dark text color is recolored and stays dark. `a0deaa2`
+- ~~**Medium** — GPUI app: mail HTML goes through GPUI Kit's text view, a document renderer,
+  not a browser. Layout tables are flattened to blocks, CSS is ignored, and inline `<code>` is
+  unwrapped to plain text because the text view (0.9) paints it as a box over the whole
+  paragraph. Newsletters read as a single column of text and images.
+  `crates/flint/src/util/mailhtml.rs`.~~ Replaced by the Blitz renderer (688df86).
+- ~~**Low** — GPUI app: mail that sets a dark text color without its own background reads dark
+  on the dark ground. Needs a contrast pass, or a
+  light page behind such mail. `crates/flint/src/views/mailview.rs`.~~ Same fix. `a0deaa2`
+- ~~**Low** — A build still on schema v2 (any worktree behind main) that opens the shared
+  `mail.db` writes `user_version = 2` back and stores new mail as plain TEXT without FTS
+  entries; it also reads compacted bodies as raw BLOBs.~~ Those Electron builds are gone. `31e9e75`
+- ~~**Low** — The IPC sender check's rejection paths (foreign frame / other origin) are
+  verified by reading only; nothing in the app can produce such a sender to test against.~~
+  The IPC layer went with the Electron app. `31e9e75`
 - ~~**High** — GPUI app: the composer's text area collapsed to one visible line. `crates/flint/src/views/compose.rs`, `editor.rs`.~~ It fills the card and scrolls itself. `c848f2c`
 - ~~**High** — GPUI app: long recipient lists, short windows and high zoom pushed Subject, Send and the footer out of reach in the composer. `crates/flint/src/views/compose.rs`.~~ Chips are capped and scroll; the card scrolls. `c848f2c`
 - ~~**Medium** — GPUI app: search's arrow-key selection moved out of view, its advertised ⌘N opened a blank composer behind search, and opening a result over the composer hid the thread. `crates/flint/src/views/search.rs`, `app.rs`.~~ `c848f2c`
