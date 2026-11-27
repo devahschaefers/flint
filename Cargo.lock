@@ -2207,6 +2207,7 @@ dependencies = [
  "parley",
  "serde_json",
  "stylo",
+ "url",
 ]
 
 [[package]]

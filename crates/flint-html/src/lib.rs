@@ -13,6 +13,7 @@
 pub mod audit;
 mod fonts;
 pub mod quirks;
+pub mod trackers;
 
 use anyhow::Result;
 use blitz_dom::{BaseDocument, DocumentConfig, LineHeightQuirk, NodeId, UserAgentStylesheet};
@@ -21,6 +22,7 @@ use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The reading look for mail that brings no styles of its own. Colors stay
@@ -100,6 +102,8 @@ pub struct Painted {
     pub content_width: f32,
     /// Remote resources refused (0 when remote content was allowed)
     pub blocked: usize,
+    /// Tracking pixels dropped (never fetched, whether or not remote content was allowed)
+    pub trackers: usize,
     /// Shown as designed: put [`PAPER_GROUND`] behind it, not the app's ground
     pub paper: bool,
 }
@@ -116,6 +120,29 @@ const BASE_HOST: &str = "flint.invalid";
 struct MailNet {
     fetch: Option<Fetcher>,
     blocked: AtomicUsize,
+    /// Tracking pixels in this message (normalized URLs), never fetched
+    trackers: HashSet<String>,
+    /// Requests for tracking pixels dropped
+    dropped: AtomicUsize,
+}
+
+impl MailNet {
+    fn new(fetch: Option<Fetcher>, html: &str) -> MailNet {
+        // Both as written and as the URL parser normalizes it, which is what
+        // a request carries
+        let trackers = trackers::tracking_images(html)
+            .into_iter()
+            .flat_map(|src| {
+                let normalized = url::Url::parse(&src).ok().map(|u| u.to_string());
+                std::iter::once(src).chain(normalized)
+            })
+            .collect();
+        MailNet { fetch, blocked: AtomicUsize::new(0), trackers, dropped: AtomicUsize::new(0) }
+    }
+
+    fn is_tracker(&self, url: &str) -> bool {
+        self.trackers.contains(url) || trackers::is_tracking_url(url)
+    }
 }
 
 impl NetProvider for MailNet {
@@ -124,6 +151,10 @@ impl NetProvider for MailNet {
         let bytes = match request.url.scheme() {
             "data" => decode_data_url(&url),
             "http" | "https" if request.url.host_str() == Some(BASE_HOST) => None,
+            "http" | "https" if self.is_tracker(&url) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                None
+            }
             "http" | "https" => match &self.fetch {
                 Some(fetch) => fetch(&url),
                 None => {
@@ -240,7 +271,7 @@ impl MailDocument {
     /// Parse and lay out in one look: dark (app stylesheet, dark scheme) or
     /// paper (browser defaults, light scheme)
     fn build(html: &str, opts: &RenderOptions, paper: bool) -> MailDocument {
-        let net = Arc::new(MailNet { fetch: opts.fetch.clone(), blocked: AtomicUsize::new(0) });
+        let net = Arc::new(MailNet::new(opts.fetch.clone(), html));
         let mode = quirks::mode(html.strip_prefix(HTML_PREFIX).unwrap_or(html));
         let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet()];
         if !paper {
@@ -363,6 +394,11 @@ impl MailDocument {
         self.net.blocked.load(Ordering::Relaxed)
     }
 
+    /// Tracking pixels dropped
+    pub fn trackers(&self) -> usize {
+        self.net.dropped.load(Ordering::Relaxed)
+    }
+
     pub fn paint(&mut self) -> Painted {
         let height = self.height();
         let content_width = self.content_width();
@@ -375,7 +411,7 @@ impl MailDocument {
             pw,
             ph,
         );
-        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), paper: self.paper }
+        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), trackers: self.trackers(), paper: self.paper }
     }
 
     /// Shown as designed, on [`PAPER_GROUND`]
@@ -618,8 +654,11 @@ mod tests {
     #[test]
     fn blocks_remote_images_without_a_fetcher() {
         let worker = HtmlWorker::spawn();
-        let painted = worker.render(2, "<img src='https://t.example/p.gif' width=1 height=1><p>hi</p>".into(), opts()).unwrap();
-        assert_eq!(painted.blocked, 1);
+        let painted = worker
+            .render(2, "<img src='https://t.example/a.png' width=100 height=40><img src='https://t.example/p.gif' width=1 height=1><p>hi</p>".into(), opts())
+            .unwrap();
+        assert_eq!(painted.blocked, 1, "the image");
+        assert_eq!(painted.trackers, 1, "the pixel is dropped, not just blocked");
     }
 
     #[test]
@@ -906,6 +945,23 @@ mod tests {
         let p = worker.render(65, html.into(), original()).unwrap();
         assert_eq!(pixel(&p, 250, 5), [255, 0, 0, 255]);
         assert_eq!(pixel(&p, 350, 5), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn tracking_pixels_are_never_fetched() {
+        let fetched = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = fetched.clone();
+        let fetch: Fetcher = Arc::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            None
+        });
+        let html = "<img src='https://img.example/logo.png' width=100 height=40>\
+            <img src='https://img.example/o.png?u=1&amp;m=2' width=1 height=1>\
+            <img src='https://news.example/track/open?id=9' style='display:block'>";
+        let worker = HtmlWorker::spawn();
+        let painted = worker.render(70, html.into(), RenderOptions { fetch: Some(fetch), ..opts() }).unwrap();
+        assert_eq!(fetched.lock().unwrap().clone(), vec!["https://img.example/logo.png".to_string()]);
+        assert_eq!(painted.trackers, 2);
     }
 
     #[test]

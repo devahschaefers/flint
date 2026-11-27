@@ -322,6 +322,7 @@ fn one(args: &[String]) -> i32 {
             "layout_ms": (layout_ms * 10.0).round() / 10.0,
             "total_ms": (total_ms * 10.0).round() / 10.0,
             "remote_requests": images.load(std::sync::atomic::Ordering::Relaxed),
+            "trackers": painted.trackers,
             "visible_chars": audit.visible_chars,
             "low_contrast_chars": app_low,
             "ref_low_contrast_chars": ref_low,
