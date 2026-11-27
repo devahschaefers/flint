@@ -84,11 +84,17 @@ struct ColumnCursor {
     num_columns: u16,
     /// For each column, the number of further rows it is occupied by a rowspan cell
     rowspans: Vec<u16>,
+    /// [flint] The last box placed in the current row was an anonymous cell
+    last_was_anonymous: bool,
+    /// [flint] The current row is an anonymous one around cells outside a row
+    in_anonymous_row: bool,
 }
 
 impl ColumnCursor {
     fn start_row(&mut self) {
         self.col = 0;
+        self.last_was_anonymous = false;
+        self.in_anonymous_row = false;
         for remaining in self.rowspans.iter_mut() {
             *remaining = remaining.saturating_sub(1);
         }
@@ -224,6 +230,8 @@ pub(crate) fn build_table_context(
 
     let mut style = table_taffy_style(&stylo_styles, wm);
     style.item_is_table = true;
+    // [flint] A table grows to fit its rows whatever its max-height
+    style.max_size.height = taffy::LengthPercentageAuto::auto();
     // [flint] A table's `height` is a minimum: the table grows to fit its rows
     // (CSS 2.1 §17.5.3). As a fixed size, `height: 100%` against a short
     // containing block cut the table off and hid everything in it.
@@ -277,13 +285,6 @@ pub(crate) fn build_table_context(
         collect_columns(doc, child_id, wm, &mut columns, &mut column_sizes);
     }
     // Percentage column widths only take effect in the fixed table layout algorithm
-    if !is_fixed {
-        for column in column_sizes.iter_mut() {
-            if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = style_helpers::auto();
-            }
-        }
-    }
     let mut first_cell_border: Option<ServoArc<Border>> = None;
     // Percentage widths set on first-row cells: (column index, percentage, padding + border)
     let mut percent_columns: Vec<(u16, f32, f32)> = Vec::new();
@@ -338,6 +339,38 @@ pub(crate) fn build_table_context(
     }
     let num_columns = cursor.num_columns.max(column_sizes.len() as u16);
     column_sizes.resize(num_columns as usize, remaining_column);
+    if !is_fixed {
+        // [flint] Auto layout, as in browsers: a column's width (from a cell or
+        // <col>) is its preferred width, not a floor: it gives way to its
+        // content's min-content width when space is short. Percentages are
+        // honoured likewise (scaled to share the table when they add up to more
+        // than all of it). In a table of definite width with no auto column,
+        // the surplus goes to the length columns in proportion to their widths.
+        let total_percent: f32 = column_sizes
+            .iter()
+            .filter(|c| c.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG)
+            .map(|c| c.max.into_raw().value())
+            .sum();
+        let has_auto = column_sizes.iter().any(|c| c.max.is_auto());
+        let share_surplus = !has_auto && !style.size.width.is_auto();
+        for column in column_sizes.iter_mut() {
+            let raw = column.max.into_raw();
+            *column = match raw.tag() {
+                taffy::CompactLength::LENGTH_TAG if share_surplus => style_helpers::minmax(
+                    style_helpers::min_content(),
+                    style_helpers::fr(raw.value().max(1.0)),
+                ),
+                taffy::CompactLength::LENGTH_TAG => {
+                    style_helpers::minmax(style_helpers::min_content(), style_helpers::length(raw.value()))
+                }
+                taffy::CompactLength::PERCENT_TAG => {
+                    let percent = if total_percent > 1.0 { raw.value() / total_percent } else { raw.value() };
+                    style_helpers::minmax(style_helpers::min_content(), style_helpers::percent(percent))
+                }
+                _ => *column,
+            };
+        }
+    }
     if is_fixed {
         // In the fixed table layout algorithm, percentage column widths resolve against
         // the table's content width minus the horizontal border-spacing between columns,
@@ -598,7 +631,25 @@ fn collect_table_cells(
         return;
     }
 
-    match display.inside() {
+    // [flint] An inline-level non-table box made of table cells (`tr { display:
+    // inline-block }`, a common mail idiom for icon rows) wraps them in an
+    // anonymous table in browsers, which keeps them side by side; laid out as a
+    // row here. (A block one keeps its own box, padding included, as before.)
+    let inside = display.inside();
+    let inside = if matches!(inside, DisplayInside::Flow | DisplayInside::FlowRoot)
+        && display.outside() == DisplayOutside::Inline
+        && doc.nodes[node_id].children.iter().any(|c| {
+            doc.nodes[*c]
+                .display_style()
+                .is_some_and(|d| d.inside() == DisplayInside::TableCell)
+        }) {
+        DisplayInside::TableRow
+    } else {
+        inside
+    };
+    let node = &mut doc.nodes[node_id];
+
+    match inside {
         DisplayInside::TableRowGroup
         | DisplayInside::TableHeaderGroup
         | DisplayInside::TableFooterGroup
@@ -606,8 +657,9 @@ fn collect_table_cells(
             let first_row = rows.len();
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
-                doc.nodes[child_id]
-                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                // [flint] Damage isn't cleared here: a child that isn't a row
+                // (`tr { display: block }` from a mobile stylesheet) becomes an
+                // anonymous cell whose subtree still has to be constructed
                 collect_table_cells(
                     doc,
                     child_id,
@@ -668,6 +720,25 @@ fn collect_table_cells(
             doc.nodes[node_id].children = children;
         }
         DisplayInside::TableCell => {
+            // [flint] Cells outside a row (`display: table-cell` boxes straight in
+            // a `display: table`) share one anonymous row (CSS 2.1 §17.2.1); with
+            // none they were numbered row 0 and their widths were never read
+            let parent_id = doc.nodes[node_id].parent;
+            let in_row = parent_id
+                .and_then(|p| doc.nodes[p].display_style())
+                .is_some_and(|d| d.inside() == DisplayInside::TableRow);
+            if !in_row && !cursor.in_anonymous_row {
+                *row += 1;
+                cursor.start_row();
+                cursor.in_anonymous_row = true;
+                rows.push(TableRow {
+                    node_id,
+                    group: None,
+                    height: None,
+                    is_constrained: false,
+                });
+            }
+            let node = &doc.nodes[node_id];
             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             let stylo_style = &node.primary_styles().unwrap();
             let colspan: u16 = node
@@ -731,7 +802,8 @@ fn collect_table_cells(
                             percent_columns.push((col, style.size.width.value(), extra));
                             style_helpers::percent(style.size.width.value())
                         } else {
-                            style_helpers::auto()
+                            // [flint] sized below in build_table_context
+                            style_helpers::percent(style.size.width.value())
                         }
                     }
                     taffy::CompactLength::AUTO_TAG => style_helpers::auto(),
@@ -795,6 +867,7 @@ fn collect_table_cells(
             });
 
             cursor.place(colspan, rowspan);
+            cursor.last_was_anonymous = false;
         }
         DisplayInside::Flow
         | DisplayInside::FlowRoot
@@ -809,11 +882,19 @@ fn collect_table_cells(
             // row too unless its parent is a row (CSS 2.1 §17.2.1). Its anonymous
             // cell is the box itself, which keeps its own sizes and margins (so
             // `max-width` + `margin: auto` centers it in the column).
-            let parent_is_row = node
-                .parent
+            let parent_id = node.parent;
+            let parent_is_row = parent_id
                 .and_then(|p| doc.nodes[p].display_style())
                 .is_some_and(|d| d.inside() == DisplayInside::TableRow);
-            if !parent_is_row {
+            // Consecutive such boxes in a row share one anonymous cell, where
+            // blocks stack. Approximated by stacking each block in a row of its
+            // own (exact for the usual mobile `td { display: block }` rows).
+            // (Inline-level ones flow in lines in their shared cell; side by side
+            // is closer for them than stacked, until real anonymous cells exist.)
+            let follows_non_cell = parent_is_row
+                && cursor.last_was_anonymous
+                && display.outside() == DisplayOutside::Block;
+            if !parent_is_row || follows_non_cell {
                 *row += 1;
                 cursor.start_row();
                 rows.push(TableRow {
@@ -848,6 +929,7 @@ fn collect_table_cells(
                 style,
             });
             cursor.place(1, 1);
+            cursor.last_was_anonymous = true;
         }
         DisplayInside::Flow
         | DisplayInside::FlowRoot

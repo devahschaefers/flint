@@ -57,3 +57,23 @@ re-apply the changes below, and run `cargo test -p flint-html` plus the render c
     resolution yet).
 11. **Over-full percentage columns** (`src/layout/table.rs`, fixed layout). Columns whose
     percentages add up to more than 100% are scaled to share the table, as browsers do.
+12. **Anonymous cells, continued** (`src/layout/table.rs`). Construction damage is no longer
+    cleared on a row group's children, so a non-row child (`tr { display: block }` from a
+    mobile stylesheet) keeps its subtree. Consecutive block-level non-cell boxes in a row
+    stack (each in a row of its own; exact for mobile `td { display: block }` rows, where
+    browsers share one anonymous cell). An inline-level box made of cells (`tr { display:
+    inline-block }` icon rows) is laid out as a row. Cells outside any row
+    (`display: table-cell` boxes straight in a `display: table`) share one anonymous row;
+    they were numbered row 0 and their widths ignored.
+13. **Auto table layout column widths** (`src/layout/table.rs`, `build_table_context`). A
+    column's length width is its preferred width, `minmax(min-content, W)`, not a fixed track;
+    percentage widths are honoured as `minmax(min-content, p%)` (scaled when over 100%); and
+    in a table of definite width with no auto column the surplus goes to the length columns
+    in proportion (`fr(W)`). A table's `max-height` is ignored, as for cells.
+14. **Cells don't impose their width on their content** (`stylo_taffy/src/wrapper.rs`). The
+    cell width has sized the column; inside, the cell fills it, so a `width: 100%` image in
+    a `td style="width:600px"` no longer makes a narrower column 600px wide.
+15. **Compressible replaced boxes** (`src/layout/replaced.rs`). A replaced box with a
+    percentage width or max-width contributes zero min-content width, also when measured
+    in content-size mode.
+16. **`img[align=left|right]` floats** (`assets/default.css`), as in the HTML spec.

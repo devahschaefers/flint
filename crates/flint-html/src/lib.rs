@@ -458,7 +458,19 @@ fn lowest_box_edge(doc: &BaseDocument, id: NodeId, top: f32) -> f32 {
     }
     if let Some(children) = node.layout_children.borrow().as_ref() {
         for child in children.iter() {
-            bottom = bottom.max(lowest_box_edge(doc, *child, y));
+            // Absolutely positioned boxes are placed against their containing
+            // block, not this parent: measure them from where they really are
+            let Some(child_node) = doc.get_node(*child) else { continue };
+            let positioned = child_node.primary_styles().is_some_and(|s| {
+                use blitz_dom::CopyStyleGetters;
+                s.clone_position().is_absolutely_positioned()
+            });
+            if positioned {
+                let top = child_node.absolute_position(0.0, 0.0).y - child_node.final_layout().location.y;
+                bottom = bottom.max(lowest_box_edge(doc, *child, top));
+            } else {
+                bottom = bottom.max(lowest_box_edge(doc, *child, y));
+            }
         }
     }
     bottom

@@ -65,6 +65,13 @@ fn build() -> FontContext {
     // Text in a family that isn't installed falls back to the default serif.
     // Browsers and the Mac use Times there, so when Times New Roman is a
     // stand-in, put it first (fontconfig's own default serif is wider)
+    // Likewise the default sans-serif: Arial in browsers, Helvetica on the Mac
+    if added.contains(&"Arial") {
+        if let Some(arial) = collection.family_id("Arial") {
+            let rest: Vec<_> = collection.generic_families(GenericFamily::SansSerif).filter(|id| *id != arial).collect();
+            collection.set_generic_families(GenericFamily::SansSerif, std::iter::once(arial).chain(rest));
+        }
+    }
     if added.contains(&"Times New Roman") {
         if let Some(times) = collection.family_id("Times New Roman") {
             let rest: Vec<_> = collection.generic_families(GenericFamily::Serif).filter(|id| *id != times).collect();

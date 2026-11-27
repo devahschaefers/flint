@@ -301,6 +301,19 @@ pub fn compute_replaced_layout(
         }
     }
 
+    // [flint] A replaced box whose width or max-width is a percentage is
+    // compressible: its min-content contribution is zero, even when the parent
+    // measures its content size (which drops the preferred width above)
+    // https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution
+    let is_percent = |tag: usize| tag == taffy::CompactLength::PERCENT_TAG;
+    if available_space.width == AvailableSpace::MinContent
+        && known_dimensions.width.is_none()
+        && (is_percent(size_style.width.into_raw().tag()) || is_percent(style.max_size().width.into_raw().tag()))
+    {
+        let size = Size { width: 0.0, height: 0.0 };
+        return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
+    }
+
     // Known dimensions are the parent's current sizing inputs. Clamp them before transferring
     // an aspect ratio so provisional cross-axis sizes do not bypass replaced-element limits.
     if known_dimensions.width.is_some() | known_dimensions.height.is_some() {

@@ -407,6 +407,15 @@ table[align="left" i] {
     float: left;
 }
 
+/* [flint] HTML spec rendering: aligned images float */
+img[align="left" i] {
+    float: left;
+}
+
+img[align="right" i] {
+    float: right;
+}
+
 /* [flint] HTML spec rendering: a centered table is centered by its margins */
 table[align="center" i] {
     margin-inline-start: auto;

@@ -254,15 +254,21 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     fn size(&self) -> taffy::Size<taffy::Dimension> {
         let position_styles = self.style.get_position();
         let mut height = convert::dimension(&position_styles.height);
-        if self.flags.contains(StyleFlags::IS_TABLE_CELL)
-            && matches!(height.into_raw().tag(), taffy::CompactLength::LENGTH_TAG | taffy::CompactLength::PERCENT_TAG)
-        {
-            height = taffy::Dimension::auto();
+        let mut width = convert::dimension(&position_styles.width);
+        if self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+            let sized = |d: taffy::Dimension| {
+                matches!(d.into_raw().tag(), taffy::CompactLength::LENGTH_TAG | taffy::CompactLength::PERCENT_TAG)
+            };
+            if sized(height) {
+                height = taffy::Dimension::auto();
+            }
+            // A cell's width has already sized its column; its own layout
+            // fills the column, so the width doesn't make its content wider
+            if sized(width) {
+                width = taffy::Dimension::auto();
+            }
         }
-        self.size(taffy::Size {
-            width: convert::dimension(&position_styles.width),
-            height,
-        })
+        self.size(taffy::Size { width, height })
     }
 
     #[inline]
