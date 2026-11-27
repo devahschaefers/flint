@@ -106,9 +106,9 @@ impl NetProvider for MailNet {
             },
             _ => None,
         };
-        if let Some(bytes) = bytes {
-            handler.bytes(url, Bytes::from(bytes));
-        }
+        // Answer every request, refused or failed ones with nothing: Blitz
+        // holds layout until each head stylesheet is answered
+        handler.bytes(url, Bytes::from(bytes.unwrap_or_default()));
     }
 }
 
@@ -426,6 +426,21 @@ mod tests {
         // and without a fetcher none of it is fetched
         let painted = worker.render(5, html.into(), opts()).unwrap();
         assert!(painted.height > 10.0);
+    }
+
+    #[test]
+    fn refused_and_failed_head_stylesheets_do_not_block_layout() {
+        let html = "<html><head><link rel=stylesheet href='https://fonts.example.com/css?family=X'></head>\
+            <body><p>one</p><p>two</p><p>three</p></body></html>";
+        let worker = HtmlWorker::spawn();
+        // Refused: no fetcher
+        let painted = worker.render(6, html.into(), opts()).unwrap();
+        assert!(painted.height > 40.0, "laid out, not held at 1px: {}", painted.height);
+        assert_eq!(painted.blocked, 1);
+        // Failed: the fetcher gives up
+        let fetch: Fetcher = Arc::new(|_| None);
+        let painted = worker.render(7, html.into(), RenderOptions { fetch: Some(fetch), ..opts() }).unwrap();
+        assert!(painted.height > 40.0, "laid out, not held at 1px: {}", painted.height);
     }
 
     #[test]
