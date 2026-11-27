@@ -11,6 +11,7 @@
 //! refused (tracking pixels, remote images, remote stylesheets and fonts).
 
 pub mod audit;
+mod boxes;
 mod fonts;
 pub mod quirks;
 pub mod trackers;
@@ -304,6 +305,9 @@ impl MailDocument {
         });
         base.handle_messages();
         base.resolve(0.0);
+        if boxes::promote_inline_boxes(base) {
+            base.resolve(0.0);
+        }
         let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, paper };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
@@ -1024,6 +1028,18 @@ mod tests {
             <td class=s><div style='height:40px'>a</div></td><td class=s><div style='height:40px'>b</div></td></tr></table></body>";
         let worker = HtmlWorker::spawn();
         assert_eq!(worker.render(84, html.into(), original()).unwrap().height, 80.0);
+    }
+
+    #[test]
+    fn inline_buttons_get_their_padding_without_changing_the_line() {
+        // An inline link styled as a button: browsers paint its padding around
+        // the text (overhanging the line) while the line stays 40px tall
+        let html = "<body style='margin:0'><div style='line-height:40px'>\
+            <a style='background:#000000;color:#ffffff;padding:10px 30px'>Go</a></div></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(85, html.into(), original()).unwrap();
+        assert_eq!(p.height, 40.0);
+        assert_eq!(pixel(&p, 5, 20), [0, 0, 0, 255], "the left padding is painted");
     }
 
     #[test]
