@@ -29,7 +29,11 @@ delta). Still open, roughly in order:
   images" click) is too much friction now that most mail is image-heavy. Keep the privacy
   wins that don't cost a click: drop tracking pixels (1×1 or hidden images, known tracker
   hosts) and offer "block remote images" as a setting, with a per-sender override. Also #2's
-  dark-mode treatment.
+  dark-mode treatment. Tracking pixels are already dropped in flint-html (never fetched,
+  counted in `Painted::trackers`; `src/trackers.rs`): on the render corpus sample, 3,167
+  pixels in 2,186 of 3,039 messages. Left: the app side (fetch by default, the setting and
+  per-sender override, showing the count), and the dark-mode treatment is done
+  (`Appearance::Adaptive`).
 - Attachments: parts are skipped entirely; store metadata + on-demand download to disk.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
 - iCloud account support: IMAP adapter + app-specific password auth behind the same

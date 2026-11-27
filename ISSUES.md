@@ -5,36 +5,53 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
-- **Medium** — HTML mail: inline boxes ignore horizontal padding, margins and borders, so
-  an inline `<a>` or `<span>` styled as a button or pill shows only a background tight around
-  its text, and inline separators (`border-left` on a span) vanish. `display: inline-block`
-  works. Blitz lays inline text out with Parley, which has no inline box edges. Corpus
-  e.g. r2 review ids in `runs/review2/`. `vendor/blitz-dom/src/layout/inline/`.
-- **Medium** — HTML mail: table width distribution still differs from browsers in a few
-  shapes: a lone fixed-width column in a `width=100%` table isn't stretched to the table;
-  a percentage-width fixed-layout table doesn't widen the auto-width tables around it; a
-  table doesn't grow to its cells' min-content width (cells overflow it instead); a fixed
-  cell width in a narrow container is kept as a minimum. `vendor/blitz-dom/src/layout/table.rs`.
-- **Low** — HTML mail: collapsed table borders are drawn per cell without conflict
-  resolution, so where two neighbouring cells both set a border on their shared edge it
-  shows twice (2px instead of 1px). `vendor/blitz-dom/src/layout/table.rs`.
-- **Low** — HTML mail: a percentage `height` on an image inside a table cell resolves against
-  the cell, where browsers treat it as `auto` (corpus ca5f48ca1c59e9c3).
-  `vendor/blitz-dom/src/layout/replaced.rs`.
-- **Low** — HTML mail: `display: inline-block` / `inline-grid` table cells and rows
-  (`<td style="display:inline-block">` tile grids, `<tr style="display:flex">`) don't wrap or
-  stack as in browsers. `vendor/blitz-dom/src/layout/table.rs`.
-- **Low** — HTML mail: long URLs break right after `https://`; browsers move the whole URL to
-  the next line. Parley line breaking.
-- **Low** — HTML mail: an image that fails to load shows nothing in place of its alt text
-  (browsers show the alt text inline). Only matters when loading fails or images are
-  blocked. `vendor/blitz-dom`.
-- **Low** — HTML mail: mail shown on paper lays out twice (dark look first, to check it), so
-  the two tallest mails in the sample (43,000 and 72,000 px) take just over 1 s.
+- **Medium** — HTML mail, layout differences from browsers still seen in the render
+  corpus (`crates/flint-html/examples/corpus.rs`, Chromium reference `dev/reference.mjs`).
+  On the 3,039-message sample, 72 heights differ from Chromium's by more than 10% and 13 by
+  more than half, with images stood in by sized placeholders. Known causes, by corpus id:
+  - Real anonymous table boxes are missing. Consecutive non-cell boxes in a row are
+    approximated (blocks stack, inline-level ones stay side by side), so `td { display:
+    inline-block }` card grids don't wrap (6410931e15fcd80b, fe6920e0f862d850), and table
+    rows outside a table (`table { display: block }`) sit side by side (7c9f94405d3a3fbd,
+    f6e0330ea675ab54).
+    `vendor/blitz-dom/src/layout/table.rs`, `construct.rs`.
+  - A first-row `colspan` cell in a fixed-layout table gives its width to one column, and
+    a column only colspan cells cover keeps a share of the width (Chromium merges it)
+    (1e5f3e67c4fd2ecb; 1e189a41f75faa68, 66aebb2463ca8bee, 92370b32215115e0).
+    `vendor/blitz-dom/src/layout/table.rs`.
+  - A percentage-width image inside an inline-block or float makes the box as wide as the
+    line (shrink-to-fit doesn't treat it as compressible) (f91b6347807ecb9b).
+    `vendor/blitz-dom/src/layout/inline/layout.rs`.
+  - The legacy `background` attribute (a background image on `table`/`td`/`body`) isn't
+    mapped (66d13d2d9c5a6eee, 8778cb96543d13f1, f799c7be29eb29c5).
+    `vendor/blitz-dom/src/stylo/presentational_hints.rs`.
+  - `border-radius` doesn't clip images (round avatars come out square); SVG backgrounds
+    don't repeat. blitz-paint.
+  - Long inline text with padding and a background (a highlighted run that wraps) still has
+    no horizontal padding; only short ones (buttons, pills) are drawn as boxes
+    (`crates/flint-html/src/boxes.rs`). Short padded spans inside text can push their line
+    a few px taller (6a3cf749caf36574).
+  - Collapsed borders: two neighbouring cells that both set a border on their shared edge
+    show it twice (no conflict resolution).
+  - A percentage `height` on an image inside a cell resolves against the cell (browsers
+    treat it as auto, ca5f48ca1c59e9c3). `vendor/blitz-dom/src/layout/replaced.rs`.
+  - Long URLs break right after `https://`; browsers move the URL to the next line (Parley).
+  - An image that fails to load shows nothing in place of its alt text.
+- **Low** — HTML mail: Linux-only stand-ins. Off the Mac, missing mail fonts (Arial,
+  Times New Roman...) are registered from their metric-compatible Liberation stand-ins and
+  the generic serif/sans-serif put first (`crates/flint-html/src/fonts.rs`), so the corpus
+  and tests match browsers; on the Mac the real fonts are used and nothing is added. Not
+  yet checked on a Mac.
+- **Low** — HTML mail: mail shown on paper is laid out twice (the dark look first, to check
+  it), so the two tallest mails in the sample (43,000 and 72,000 px) take just over 1 s.
   `crates/flint-html/src/lib.rs`.
-- **Low** — HTML mail: images designed for a light page (dark logo on a transparent
-  background) can still sit on the dark ground in mail that reads fine in the dark look; the
-  contrast check only sees text. Needs an image check once images load.
+- **Low** — HTML mail: images designed for a light page (a dark logo on a transparent
+  background) can sit on the dark ground in mail that otherwise reads fine in the dark
+  look; the contrast check only sees text. Needs an image check once images load.
+- **Low** — HTML mail: the render corpus's Chromium reference shows a broken-image box for
+  `cid:` images (inline attachments) where Flint shows nothing (k2 group in review 3), and
+  shrinks `width:100%` images in shrink-to-fit boxes to the 2x2 placeholder
+  (a9fda75881b22fd6); both are reference artifacts, not Flint defects.
 - **Medium** — GPUI app: compose is a Markdown text area, not a rich editor. The
   toolbar and `/` menu write Markdown (`# `, `- `, `**…**`, fences), converted to the
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts
