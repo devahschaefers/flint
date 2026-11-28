@@ -6,14 +6,22 @@
 //! when that changes, and again when the reader loads remote images. Clicks
 //! are hit-tested against the live document; only web links and mailto
 //! reach the OS.
+//!
+//! Text selects like any other text in the window: each body takes part in
+//! the window's selection (drag, shift-click, copy, a drag that runs on
+//! into the next message), and the worker turns the selection's points into
+//! highlight rectangles and copy text from the document's own layout.
+//! Double and triple clicks select a word or a paragraph the same way.
 
 use crate::app::*;
 use crate::theme::*;
 use crate::zoom::px;
+use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
 use flint_html::{Appearance, Fetcher, HtmlWorker, RenderOptions, PAPER_GROUND};
+use gpui_kit::base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,8 +57,40 @@ pub struct HtmlBody {
     shown: Option<Target>,
     in_flight: Option<Target>,
     failed: bool,
-    /// Where the image was last painted, for click hit-testing
-    bounds: Rc<Cell<Bounds<Pixels>>>,
+    pointer: Rc<Pointer>,
+    /// This body's part in the window's text selection (made on first show)
+    selection: Option<TextSelectionHandle>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Pointer and selection state, shared by the body, its paint callback and
+/// the worker's replies
+#[derive(Default)]
+struct Pointer {
+    /// Where the image was last painted
+    bounds: Cell<Bounds<Pixels>>,
+    /// Lines of visible text (CSS px), for telling text from blank space
+    lines: RefCell<Arc<Vec<Rect>>>,
+    /// The selection as shown and copied
+    selected: RefCell<Selected>,
+    /// What the window's selection last asked of this body, so each change is asked once
+    asked: Cell<Option<(Edge, Edge)>>,
+    /// Latest selection request; older replies are dropped
+    seq: Cell<u64>,
+    /// A word or paragraph picked by a double or triple click, which the
+    /// window's selection doesn't track
+    picked: Cell<bool>,
+    hover: RefCell<Hover>,
+    /// Where the left button went down, to tell a click from a drag
+    press: Cell<Option<Point<Pixels>>>,
+}
+
+impl Pointer {
+    fn clear(&self) {
+        self.selected.replace(Selected::default());
+        self.picked.set(false);
+        self.seq.set(self.seq.get() + 1);
+    }
 }
 
 impl HtmlBody {
@@ -66,7 +106,9 @@ impl HtmlBody {
             shown: None,
             in_flight: None,
             failed: false,
-            bounds: Rc::new(Cell::new(Bounds::default())),
+            pointer: Rc::new(Pointer::default()),
+            selection: None,
+            _subscriptions: Vec::new(),
         }
     }
 
@@ -142,7 +184,7 @@ impl FlintApp {
             };
             worker.render(doc_id, html.to_string(), opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
-                (image, p.height, p.content_width, p.blocked, p.paper)
+                (image, p.height, p.content_width, p.blocked, p.paper, p.lines)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -151,7 +193,12 @@ impl FlintApp {
                 let Some(body) = this.html_body_mut(&key) else { return };
                 body.in_flight = None;
                 match result {
-                    Ok((Some(image), height, content_width, blocked, paper)) => {
+                    Ok((Some(image), height, content_width, blocked, paper, lines)) => {
+                        // A new document: what was selected in the old one is gone,
+                        // and the window's selection is asked of this one afresh
+                        body.pointer.lines.replace(Arc::new(lines));
+                        body.pointer.clear();
+                        body.pointer.asked.set(None);
                         body.image = Some(image);
                         body.paper = paper;
                         body.height = height;
@@ -174,50 +221,182 @@ impl FlintApp {
     }
 
     /// The rendered body, or None while its first render is in flight (the
-    /// caller shows the plain text meanwhile)
-    pub fn html_body(&mut self, key: &str, allow_images: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// caller shows the plain text meanwhile). `order` places it among the
+    /// thread's messages for a selection that runs across them.
+    pub fn html_body(&mut self, key: &str, order: u64, allow_images: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let width = self.body_width(window);
         let zoom = crate::zoom::zoom();
         let target = Target { width: f32::from(width) / zoom, scale: window.scale_factor() * zoom, allow_images };
         self.ensure_html(key, target, cx);
 
         let worker = self.html.clone();
+        let app = cx.weak_entity();
         let body = self.html_body_mut(key)?;
         let image = body.image.clone()?;
         let shown = body.shown?;
+        let pointer = body.pointer.clone();
+        let selection = match &body.selection {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = TextSelectionHandle::new("", cx);
+                let p = pointer.clone();
+                handle.copy_with(move |_| p.selected.borrow().text.clone(), cx);
+                let (p, app) = (pointer.clone(), app.clone());
+                handle.clear_with(
+                    move |cx| {
+                        p.clear();
+                        app.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                    cx,
+                );
+                body._subscriptions.push(handle.refresh_window_on_change(window, cx));
+                body.selection = Some(handle.clone());
+                handle
+            }
+        };
         // Keep the last frame up (stretched to the new width) until its re-render lands
         let stretch = (f32::from(width) / (shown.width * zoom)).max(0.01);
         let logical_h = gpui_kit::px(body.height * zoom * stretch);
         let logical_w = gpui_kit::px(body.content_width * zoom * stretch);
-        let bounds = body.bounds.clone();
-        let paint_bounds = bounds.clone();
         let doc_id = body.doc_id;
         let rendered_width = body.content_width;
         let overflows = body.content_width > shown.width;
         let paper = body.paper;
+        let hovered_link = pointer.hover.borrow().link.clone();
+
+        // CSS px of the document under a window point
+        let to_css = {
+            let pointer = pointer.clone();
+            move |pos: Point<Pixels>| {
+                let b = pointer.bounds.get();
+                let factor = rendered_width / f32::from(b.size.width).max(1.0);
+                (f32::from(pos.x - b.origin.x) * factor, f32::from(pos.y - b.origin.y) * factor)
+            }
+        };
 
         let page = div()
-                .id(("mail-html", doc_id as usize))
-                .relative()
-                .w(logical_w)
-                .h(logical_h)
-                // Mail designed for a light page gets one, as its sender saw it
-                .when(paper, |d| {
-                    let [r, g, b] = PAPER_GROUND;
-                    d.bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32)).rounded(px(6.))
-                })
-                .child(img(ImageSource::Render(image)).size_full())
-                .child(
-                    canvas(move |b, _, _| paint_bounds.set(b), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0(),
+            .id(("mail-html", doc_id as usize))
+            .relative()
+            .w(logical_w)
+            .h(logical_h)
+            // Mail designed for a light page gets one, as its sender saw it
+            .when(paper, |d| {
+                let [r, g, b] = PAPER_GROUND;
+                d.bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32)).rounded(px(6.))
+            })
+            .child(img(ImageSource::Render(image)).size_full())
+            .child(
+                canvas(
+                    {
+                        let (pointer, selection) = (pointer.clone(), selection.clone());
+                        move |bounds, window, cx| {
+                            pointer.bounds.set(bounds);
+                            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                            let text_bounds = pointer.lines.borrow().iter().map(|r| to_window(r, bounds, rendered_width)).collect();
+                            let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+                                .with_document_order(order)
+                                .with_text_bounds(text_bounds)
+                                .with_rendered_element(&selection, window, cx);
+                            selection.register(registration, window, cx);
+                            hitbox
+                        }
+                    },
+                    {
+                        let (pointer, worker, app) = (pointer.clone(), worker.clone(), app.clone());
+                        move |bounds, hitbox, window, cx| {
+                            ask_for_selection(&selection, &pointer, &worker, doc_id, &app, rendered_width / f32::from(bounds.size.width).max(1.0), cx);
+                            let highlight = ca(ACCENT, 0.3);
+                            for rect in &pointer.selected.borrow().rects {
+                                window.paint_quad(fill(to_window(rect, bounds, rendered_width), highlight));
+                            }
+                            let hover = pointer.hover.borrow();
+                            if hover.link.is_some() {
+                                window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                            } else if hover.text {
+                                window.set_cursor_style(CursorStyle::IBeam, &hitbox);
+                            }
+                        }
+                    },
                 )
-                .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
-                    let b = bounds.get();
-                    let pos = ev.position();
-                    let factor = rendered_width / f32::from(b.size.width).max(1.0);
-                    let x = f32::from(pos.x - b.origin.x) * factor;
-                    let y = f32::from(pos.y - b.origin.y) * factor;
+                .absolute()
+                .inset_0(),
+            )
+            .on_mouse_down(MouseButton::Left, {
+                let (pointer, worker, app, to_css) = (pointer.clone(), worker.clone(), app.clone(), to_css.clone());
+                move |ev: &MouseDownEvent, _, cx| {
+                    pointer.press.set(Some(ev.position));
+                    // Double click: the word; triple: the paragraph
+                    if ev.click_count < 2 {
+                        return;
+                    }
+                    let unit = if ev.click_count == 2 { Unit::Word } else { Unit::Paragraph };
+                    let (x, y) = to_css(ev.position);
+                    let seq = pointer.seq.get() + 1;
+                    pointer.seq.set(seq);
+                    let worker = worker.clone();
+                    let picked = cx.background_spawn(async move { worker.select_unit(doc_id, x, y, unit) });
+                    let (pointer, app) = (pointer.clone(), app.clone());
+                    cx.spawn(async move |cx| {
+                        let Some(selected) = picked.await else { return };
+                        if pointer.seq.get() != seq {
+                            return;
+                        }
+                        app.update(cx, |this, cx| {
+                            pointer.selected.replace(selected);
+                            pointer.picked.set(true);
+                            if let Some(handle) = this.html_selection(doc_id) {
+                                handle.set_local_selection(true, cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+            })
+            .on_mouse_move({
+                let (pointer, worker, app, to_css) = (pointer.clone(), worker.clone(), app.clone(), to_css.clone());
+                move |ev: &MouseMoveEvent, _, cx| {
+                    // Mid-drag the selection owns the pointer
+                    if ev.pressed_button.is_some() {
+                        return;
+                    }
+                    let (x, y) = to_css(ev.position);
+                    let worker = worker.clone();
+                    let hover = cx.background_spawn(async move { worker.hover(doc_id, x, y) });
+                    let (pointer, app) = (pointer.clone(), app.clone());
+                    cx.spawn(async move |cx| {
+                        let Some(hover) = hover.await else { return };
+                        if *pointer.hover.borrow() != hover {
+                            pointer.hover.replace(hover);
+                            app.update(cx, |_, cx| cx.notify()).ok();
+                        }
+                    })
+                    .detach();
+                }
+            })
+            .on_hover({
+                let (pointer, app) = (pointer.clone(), app.clone());
+                move |hovered, _, cx| {
+                    if !*hovered && *pointer.hover.borrow() != Hover::default() {
+                        pointer.hover.replace(Hover::default());
+                        app.update(cx, |_, cx| cx.notify()).ok();
+                    }
+                }
+            })
+            .on_click(cx.listener({
+                let pointer = pointer.clone();
+                move |_, ev: &ClickEvent, _, cx| {
+                    // A drag that selected text, or the second click of a double click, follows no link
+                    let pressed = pointer.press.take();
+                    let dragged = pressed.is_some_and(|p| {
+                        let d = ev.position() - p;
+                        f32::from(d.x).abs() > 3.0 || f32::from(d.y).abs() > 3.0
+                    });
+                    if dragged || ev.click_count() > 1 {
+                        return;
+                    }
+                    let (x, y) = to_css(ev.position());
                     let worker = worker.clone();
                     let hit = cx.background_spawn(async move { worker.link_at(doc_id, x, y) });
                     cx.spawn(async move |_, cx| {
@@ -231,7 +410,31 @@ impl FlintApp {
                         }
                     })
                     .detach();
-                }));
+                }
+            }));
+
+        // Where a hovered link goes, in the window's bottom-left corner as a
+        // browser shows it: mail text can say one address and link another
+        let link_preview = hovered_link.map(|url| {
+            let corner = point(gpui_kit::px(12.), window.viewport_size().height - gpui_kit::px(36.));
+            deferred(
+                anchored().position(corner).child(
+                    div()
+                        .max_w(gpui_kit::px(640.))
+                        .truncate()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(c(BG))
+                        .border_1()
+                        .border_color(c(LINE_STRONG))
+                        .text_size(px(11.5))
+                        .text_color(c(LABEL))
+                        .child(url),
+                ),
+            )
+            .with_priority(1)
+        });
 
         // Restricted to its axis, or GPUI would turn vertical wheel movement
         // over wide mail into sideways scrolling and strand the page
@@ -241,14 +444,83 @@ impl FlintApp {
                 .w(width)
                 .when(overflows, |d| d.overflow_x_scroll().restrict_scroll_to_axis())
                 .child(page)
+                .children(link_preview)
                 .into_any_element(),
         )
+    }
+
+    /// The selection handle of the body showing a document
+    fn html_selection(&self, doc_id: u64) -> Option<TextSelectionHandle> {
+        self.html_bodies().find(|b| b.doc_id == doc_id)?.selection.clone()
     }
 
     /// A dim stand-in while the first render is in flight
     pub fn html_placeholder(&self) -> Div {
         div().h(px(24.)).text_size(px(12.)).text_color(c(HINT)).child("…")
     }
+}
+
+/// A rectangle of the document (CSS px) in window coordinates
+fn to_window(r: &Rect, bounds: Bounds<Pixels>, rendered_width: f32) -> Bounds<Pixels> {
+    let k = f32::from(bounds.size.width) / rendered_width.max(1.0);
+    Bounds::new(
+        point(bounds.origin.x + gpui_kit::px(r.x * k), bounds.origin.y + gpui_kit::px(r.y * k)),
+        size(gpui_kit::px(r.width * k), gpui_kit::px(r.height * k)),
+    )
+}
+
+/// Ask the worker for what the window's selection now covers of this body,
+/// when that changed since it was last asked
+fn ask_for_selection(
+    handle: &TextSelectionHandle,
+    pointer: &Rc<Pointer>,
+    worker: &HtmlWorker,
+    doc_id: u64,
+    app: &WeakEntity<FlintApp>,
+    css_per_px: f32,
+    cx: &mut App,
+) {
+    let me = handle.entity_id();
+    let at = |e: gpui_kit::base::TextSelectionEndpoint| {
+        let p = e.content_point();
+        Edge::At(f32::from(p.x) * css_per_px, f32::from(p.y) * css_per_px)
+    };
+    let ask = handle.snapshot(cx).and_then(|s| {
+        let (anchor, cursor) = (s.anchor(), s.cursor());
+        let mine = if anchor.entity_id() == Some(me) { anchor } else { cursor };
+        match s.coverage() {
+            TextSelectionCoverage::Bounded => {
+                (anchor.entity_id() == Some(me) && cursor.entity_id() == Some(me)).then(|| (at(anchor), at(cursor)))
+            }
+            TextSelectionCoverage::FromStart => Some((Edge::Start, at(mine))),
+            TextSelectionCoverage::ToEnd => Some((at(mine), Edge::End)),
+            TextSelectionCoverage::Full => Some((Edge::Start, Edge::End)),
+        }
+    });
+    if ask == pointer.asked.get() || (ask.is_none() && pointer.picked.get()) {
+        return;
+    }
+    pointer.asked.set(ask);
+    let Some((from, to)) = ask else {
+        // Nothing selected here any more: no need to ask
+        pointer.clear();
+        return;
+    };
+    pointer.picked.set(false);
+    let seq = pointer.seq.get() + 1;
+    pointer.seq.set(seq);
+    let worker = worker.clone();
+    let selected = cx.background_spawn(async move { worker.select(doc_id, from, to) });
+    let (pointer, app) = (pointer.clone(), app.clone());
+    cx.spawn(async move |cx| {
+        let Some(selected) = selected.await else { return };
+        if pointer.seq.get() != seq {
+            return;
+        }
+        pointer.selected.replace(selected);
+        app.update(cx, |_, cx| cx.notify()).ok();
+    })
+    .detach();
 }
 
 /// Free a thread's documents on the worker when the thread view goes away

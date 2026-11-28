@@ -237,6 +237,8 @@ const MAX_CONTENT_WIDTH: f32 = 4000.0;
 /// A laid-out message body
 pub struct MailDocument {
     doc: HtmlDocument,
+    /// Its text flows for selection, gathered on first use
+    flows: std::cell::RefCell<Option<std::rc::Rc<select::Flows>>>,
     net: Arc<MailNet>,
     width: f32,
     scale: f32,
@@ -318,7 +320,7 @@ impl MailDocument {
         if boxes::promote_inline_boxes(base) {
             base.resolve(0.0);
         }
-        let mut this = MailDocument { doc, net, width: opts.width, scale: opts.scale, paper };
+        let mut this = MailDocument { doc, net, flows: Default::default(), width: opts.width, scale: opts.scale, paper };
         // Lay out against the content height so nothing is clipped
         let h = this.height();
         this.set_viewport_height(h);

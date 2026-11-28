@@ -14,6 +14,8 @@
 use crate::{audit, MailDocument};
 use blitz_dom::{BaseDocument, Node, NodeId};
 use parley::{Affinity, Cursor, Selection};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A rectangle in CSS pixels from the top-left of the painted body
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -69,23 +71,52 @@ pub struct Hover {
 
 /// A run of text laid out as one inline formatting context (a paragraph,
 /// a table cell's text) and where its text is drawn from
-struct Flow {
+pub(crate) struct Flow {
     id: NodeId,
     /// The origin Parley's lines are measured from (CSS px)
     x: f32,
     y: f32,
     /// The box its lines occupy (CSS px)
     bounds: Rect,
+    /// Text length in bytes
+    len: usize,
+    /// For the text of an inline block (a button): the flow whose line it
+    /// sits in, and the byte offset of its place there
+    parent: Option<(usize, usize)>,
 }
 
+/// The visible flows with text, in document order, built once per document
+#[derive(Default)]
+pub(crate) struct Flows {
+    list: Vec<Flow>,
+    index: HashMap<NodeId, usize>,
+}
+
+impl Flows {
+    fn top_level(&self) -> impl DoubleEndedIterator<Item = (usize, &Flow)> {
+        self.list.iter().enumerate().filter(|(_, f)| f.parent.is_none())
+    }
+}
+
+/// A text position: a flow (by index) and a byte offset in it
+type Caret = (usize, usize);
+
 impl MailDocument {
+    fn flows(&self) -> Rc<Flows> {
+        if let Some(flows) = &*self.flows.borrow() {
+            return flows.clone();
+        }
+        let flows = Rc::new(build_flows(&self.doc));
+        *self.flows.borrow_mut() = Some(flows.clone());
+        flows
+    }
+
     /// Every laid-out line of visible text, for telling text from blank space
     pub fn text_lines(&self) -> Vec<Rect> {
         let doc: &BaseDocument = &self.doc;
         let mut out = Vec::new();
-        for flow in flows(doc) {
-            let Some(node) = doc.get_node(flow.id) else { continue };
-            let Some(text) = text_layout(node) else { continue };
+        for flow in &self.flows().list {
+            let Some(text) = doc.get_node(flow.id).and_then(text_layout) else { continue };
             let scale = text.layout.scale().max(f32::EPSILON);
             for line in text.layout.lines() {
                 let m = line.metrics();
@@ -105,16 +136,19 @@ impl MailDocument {
 
     /// Select from one edge to another (in either order)
     pub fn select(&mut self, from: Edge, to: Edge) -> Selected {
-        let (Some(anchor), Some(focus)) = (self.caret(from), self.caret(to)) else {
+        let flows = self.flows();
+        let (Some(anchor), Some(focus)) = (self.caret(&flows, from), self.caret(&flows, to)) else {
             return Selected::default();
         };
-        self.selected(anchor, focus)
+        self.selected(&flows, ranges(&flows, anchor, focus))
     }
 
     /// Select the word or paragraph at a point
     pub fn select_unit(&mut self, x: f32, y: f32, unit: Unit) -> Selected {
+        let flows = self.flows();
         let doc: &BaseDocument = &self.doc;
-        let Some(flow) = flow_at(doc, x, y) else { return Selected::default() };
+        let Some(i) = flow_at(doc, &flows, x, y) else { return Selected::default() };
+        let flow = &flows.list[i];
         let Some(node) = doc.get_node(flow.id) else { return Selected::default() };
         let Some(text) = text_layout(node) else { return Selected::default() };
         let (lx, ly) = (x - flow.x, y - flow.y);
@@ -133,75 +167,179 @@ impl MailDocument {
         if range.is_empty() {
             return Selected::default();
         }
-        self.selected((flow.id, range.start), (flow.id, range.end))
+        self.selected(&flows, ranges(&flows, (i, range.start), (i, range.end)))
     }
 
     /// The link and text under a point
     pub fn hover(&self, x: f32, y: f32) -> Hover {
         let doc: &BaseDocument = &self.doc;
-        Hover { link: self.link_at(x, y), text: doc.find_text_position(x, y).is_some() }
+        Hover { link: self.link_at(x, y), text: flow_at(doc, &self.flows(), x, y).is_some() }
     }
 
     /// The text position an edge stands for
-    fn caret(&self, edge: Edge) -> Option<(NodeId, usize)> {
-        let doc: &BaseDocument = &self.doc;
-        let len = |id: NodeId| doc.get_node(id).and_then(text_layout).map_or(0, |t| t.text.len());
+    fn caret(&self, flows: &Flows, edge: Edge) -> Option<Caret> {
         match edge {
-            Edge::Start => flows(doc).first().map(|f| (f.id, 0)),
-            Edge::End => flows(doc).last().map(|f| (f.id, len(f.id))),
-            Edge::At(x, y) => caret_at(doc, x, y),
+            Edge::Start => flows.top_level().next().map(|(i, _)| (i, 0)),
+            Edge::End => flows.top_level().next_back().map(|(i, f)| (i, f.len)),
+            Edge::At(x, y) => caret_at(&self.doc, flows, x, y),
         }
     }
 
-    fn selected(&mut self, anchor: (NodeId, usize), focus: (NodeId, usize)) -> Selected {
-        let doc: &mut BaseDocument = &mut self.doc;
-        doc.set_text_selection(anchor.0, anchor.1, focus.0, focus.1);
-        let ranges = doc.get_text_selection_ranges();
-        // Painting is the app's; a later paint of this document shows none
-        doc.clear_text_selection();
-        let doc: &BaseDocument = doc;
-
+    fn selected(&self, flows: &Flows, ranges: Vec<(usize, usize, usize)>) -> Selected {
+        let doc: &BaseDocument = &self.doc;
         let mut out = Selected::default();
-        let mut last_row: Option<Rect> = None;
-        for (id, start, end) in ranges {
-            let Some(node) = doc.get_node(id) else { continue };
-            let Some(text) = text_layout(node) else { continue };
-            if start >= end || end > text.text.len() || !visible(doc, node) {
+        let mut pieces: Vec<Piece> = Vec::new();
+        for (flow, start, end) in ranges {
+            let f = &flows.list[flow];
+            let Some(text) = doc.get_node(f.id).and_then(text_layout) else { continue };
+            if start >= end || end > text.text.len() {
                 continue;
             }
-            let (ox, oy) = text_origin(node);
             let scale = text.layout.scale().max(f32::EPSILON);
             let mut row: Option<Rect> = None;
-            let selection = Selection::new(
-                Cursor::from_byte_index(&text.layout, start, Affinity::Downstream),
-                Cursor::from_byte_index(&text.layout, end, Affinity::Downstream),
-            );
-            selection.geometry_with(&text.layout, |bb, _| {
-                let rect = Rect {
-                    x: ox + bb.x0 as f32 / scale,
-                    y: oy + bb.y0 as f32 / scale,
-                    width: (bb.x1 - bb.x0) as f32 / scale,
-                    height: (bb.y1 - bb.y0) as f32 / scale,
-                };
-                row.get_or_insert(rect);
-                out.rects.push(rect);
-            });
-            // Blocks one after another go on lines of their own; boxes side
-            // by side (table cells, inline blocks) on one
-            if let (Some(prev), Some(first)) = (last_row, row) {
+            // Inline blocks (buttons, images) aren't highlighted whole: the
+            // text inside one is a flow of its own and lights up by itself
+            for segment in text_segments(text, start, end) {
+                let selection = Selection::new(
+                    Cursor::from_byte_index(&text.layout, segment.start, Affinity::Downstream),
+                    Cursor::from_byte_index(&text.layout, segment.end, Affinity::Downstream),
+                );
+                selection.geometry_with(&text.layout, |bb, _| {
+                    let rect = Rect {
+                        x: f.x + bb.x0 as f32 / scale,
+                        y: f.y + bb.y0 as f32 / scale,
+                        width: (bb.x1 - bb.x0) as f32 / scale,
+                        height: (bb.y1 - bb.y0) as f32 / scale,
+                    };
+                    row.get_or_insert(rect);
+                    out.rects.push(rect);
+                });
+            }
+            pieces.push(Piece { flow, start, end, row });
+        }
+
+        // Blocks one after another go on lines of their own, boxes side by
+        // side (table cells) are split by a tab, and the text of an inline
+        // block goes where it sits in its line
+        let mut used = vec![false; pieces.len()];
+        let mut last_row: Option<Rect> = None;
+        for i in 0..pieces.len() {
+            if used[i] {
+                continue;
+            }
+            if let (Some(prev), Some(first)) = (last_row, pieces[i].row) {
                 let same_row = first.y < prev.bottom() && prev.y < first.bottom();
                 out.text.push(if same_row { '\t' } else { '\n' });
             }
-            last_row = out.rects.last().copied().or(last_row);
-            let piece = &text.text[start..end];
-            out.text.extend(piece.char_indices().filter(|&(i, _)| !text.is_inline_box_char(start + i)).map(|(_, c)| c));
+            last_row = pieces[i].row.or(last_row);
+            write_piece(doc, flows, &pieces, i, &mut used, &mut out.text);
         }
         out
     }
 }
 
+/// The selected byte ranges `(flow, start, end)` between two carets: the
+/// flows between them in document order, and the inline blocks inside
+/// what's selected. A caret inside an inline block counts as at its place
+/// in the surrounding line, unless both are in the same flow.
+fn ranges(flows: &Flows, a: Caret, b: Caret) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    if a.0 == b.0 {
+        out.push((a.0, a.1.min(b.1), a.1.max(b.1)));
+    } else {
+        top_level_ranges(flows, a, b, &mut out);
+    }
+    // The text of inline blocks inside a selected range
+    let mut k = 0;
+    while k < out.len() {
+        let (i, start, end) = out[k];
+        for (j, f) in flows.list.iter().enumerate() {
+            if f.parent.is_some_and(|(p, at)| p == i && (start..end).contains(&at)) {
+                out.push((j, 0, f.len));
+            }
+        }
+        k += 1;
+    }
+    out
+}
+
+fn top_level_ranges(flows: &Flows, a: Caret, b: Caret, out: &mut Vec<(usize, usize, usize)>) {
+    let lift = |(mut i, mut off): Caret, end_side: bool| {
+        while let Some((parent, at)) = flows.list[i].parent {
+            off = if end_side { at + '\u{fffc}'.len_utf8() } else { at };
+            i = parent;
+        }
+        (i, off)
+    };
+    let (first, last) = if lift(a, false) <= lift(b, false) { (a, b) } else { (b, a) };
+    let (first, last) = (lift(first, false), lift(last, true));
+    for (i, f) in flows.top_level().filter(|(i, _)| (first.0..=last.0).contains(i)) {
+        let start = if i == first.0 { first.1 } else { 0 };
+        let end = if i == last.0 { last.1 } else { f.len };
+        out.push((i, start, end));
+    }
+}
+
+/// One flow's selected byte range
+struct Piece {
+    flow: usize,
+    start: usize,
+    end: usize,
+    /// Its first highlighted line
+    row: Option<Rect>,
+}
+
+/// A piece's text, with the text of each inline block it holds in its place
+fn write_piece(doc: &BaseDocument, flows: &Flows, pieces: &[Piece], i: usize, used: &mut [bool], out: &mut String) {
+    used[i] = true;
+    let piece = &pieces[i];
+    let Some(text) = doc.get_node(flows.list[piece.flow].id).and_then(text_layout) else { return };
+    for (offset, c) in text.text[piece.start..piece.end].char_indices() {
+        let at = piece.start + offset;
+        if !text.is_inline_box_char(at) {
+            out.push(c);
+            continue;
+        }
+        let mut first = true;
+        for j in 0..pieces.len() {
+            if !used[j] && flows.list[pieces[j].flow].parent == Some((piece.flow, at)) {
+                if !first {
+                    out.push('\n');
+                }
+                first = false;
+                write_piece(doc, flows, pieces, j, used, out);
+            }
+        }
+    }
+}
+
 fn text_layout(node: &Node) -> Option<&blitz_dom::node::TextLayout> {
     node.element_data()?.inline_layout_data.as_deref()
+}
+
+/// The pieces of `start..end` between inline boxes
+fn text_segments(text: &blitz_dom::node::TextLayout, start: usize, end: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = start;
+    for (i, c) in text.text[start..end].char_indices() {
+        let at = start + i;
+        if text.is_inline_box_char(at) {
+            if from < at {
+                out.push(from..at);
+            }
+            from = at + c.len_utf8();
+        }
+    }
+    if from < end {
+        out.push(from..end);
+    }
+    out
+}
+
+/// Whether a flow holds any characters to select (not just spaces and the
+/// stand-ins for images and other inline boxes)
+fn has_text(text: &blitz_dom::node::TextLayout) -> bool {
+    text.text.char_indices().any(|(i, c)| !c.is_whitespace() && !text.is_inline_box_char(i))
 }
 
 /// Where a flow's Parley coordinates start: its content box, plus the
@@ -213,9 +351,8 @@ fn text_origin(node: &Node) -> (f32, f32) {
     (abs.x + l.border.left + l.padding.left + sx, abs.y + l.border.top + l.padding.top + sy + block)
 }
 
-/// The visible flows with text, in document order
-fn flows(doc: &BaseDocument) -> Vec<Flow> {
-    let mut out = Vec::new();
+fn build_flows(doc: &BaseDocument) -> Flows {
+    let mut flows = Flows::default();
     let mut stack = vec![doc.root_node().id];
     while let Some(id) = stack.pop() {
         let Some(node) = doc.get_node(id) else { continue };
@@ -233,14 +370,14 @@ fn flows(doc: &BaseDocument) -> Vec<Flow> {
             continue;
         }
         let Some(text) = text_layout(node) else { continue };
-        if text.text.trim().is_empty() || !visible(doc, node) {
+        if !has_text(text) || !visible(doc, node) {
             continue;
         }
         let (x, y) = text_origin(node);
         let scale = text.layout.scale().max(f32::EPSILON);
-        let lines = text.layout.lines().map(|l| *l.metrics());
         let (mut top, mut bottom, mut left, mut right) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for m in lines {
+        for line in text.layout.lines() {
+            let m = line.metrics();
             top = top.min(m.block_min_coord);
             bottom = bottom.max(m.block_max_coord);
             left = left.min(m.offset);
@@ -256,9 +393,30 @@ fn flows(doc: &BaseDocument) -> Vec<Flow> {
             width: (right / scale).max(content_width),
             height: (bottom - top) / scale,
         };
-        out.push(Flow { id, x, y, bounds });
+        let parent = enclosing_flow(doc, &flows, node);
+        flows.index.insert(id, flows.list.len());
+        flows.list.push(Flow { id, x, y, bounds, len: text.text.len(), parent });
     }
-    out
+    flows
+}
+
+/// For a flow inside an inline block: the flow of the line that block sits
+/// in, and where in that line's text
+fn enclosing_flow(doc: &BaseDocument, flows: &Flows, node: &Node) -> Option<(usize, usize)> {
+    let mut chain = vec![node.id];
+    let mut at = node.layout_parent.get().or(node.parent);
+    while let Some(id) = at {
+        let n = doc.get_node(id)?;
+        if n.flags.is_inline_root() {
+            let i = *flows.index.get(&id)?;
+            let text = text_layout(n)?;
+            let place = text.layout.inline_boxes().find(|b| chain.contains(&NodeId::from_u64(b.id)))?;
+            return Some((i, place.index));
+        }
+        chain.push(id);
+        at = n.layout_parent.get().or(n.parent);
+    }
+    None
 }
 
 /// Shown: not hidden, transparent, or clipped to nothing
@@ -273,45 +431,46 @@ fn visible(doc: &BaseDocument, node: &Node) -> bool {
     false
 }
 
-/// The flow under a point, if the point is on one
-fn flow_at(doc: &BaseDocument, x: f32, y: f32) -> Option<Flow> {
+/// The flow under a point, if the point is on one with visible text (not
+/// the empty line an image or a dropped pixel sits on)
+fn flow_at(doc: &BaseDocument, flows: &Flows, x: f32, y: f32) -> Option<usize> {
     let hit = doc.hit(x, y)?;
     let root = doc.get_node(hit.node_id)?.inline_root_ancestor()?;
-    let (ox, oy) = text_origin(root);
-    Some(Flow { id: root.id, x: ox, y: oy, bounds: Rect::default() })
+    flows.index.get(&root.id).copied()
 }
 
 /// The text position nearest a point: in the text under it, else on the
 /// line level with it, else at the end of the text above it
-fn caret_at(doc: &BaseDocument, x: f32, y: f32) -> Option<(NodeId, usize)> {
-    if let Some(flow) = flow_at(doc, x, y) {
+fn caret_at(doc: &BaseDocument, flows: &Flows, x: f32, y: f32) -> Option<Caret> {
+    let offset_in = |i: usize, x: f32| {
+        let flow = &flows.list[i];
         let node = doc.get_node(flow.id)?;
         let block = text_layout(node).map_or(0.0, |t| t.block_offset);
-        if let Some(at) = node.text_offset_at_point(x - flow.x, y - flow.y + block) {
-            return Some((flow.id, at));
-        }
+        node.text_offset_at_point(x - flow.x, y - flow.y + block).map(|at| (i, at))
+    };
+    if let Some(at) = flow_at(doc, flows, x, y).and_then(|i| offset_in(i, x)) {
+        return Some(at);
     }
-    let flows = flows(doc);
-    let len = |id: NodeId| doc.get_node(id).and_then(text_layout).map_or(0, |t| t.text.len());
     let level = flows
+        .list
         .iter()
-        .filter(|f| y >= f.bounds.y && y < f.bounds.bottom())
-        .min_by(|a, b| distance_x(&a.bounds, x).total_cmp(&distance_x(&b.bounds, x)));
-    if let Some(flow) = level {
-        let node = doc.get_node(flow.id)?;
-        let block = text_layout(node).map_or(0.0, |t| t.block_offset);
-        let lx = x.clamp(flow.bounds.x, flow.bounds.x + flow.bounds.width) - flow.x;
-        if let Some(at) = node.text_offset_at_point(lx, y - flow.y + block) {
-            return Some((flow.id, at));
+        .enumerate()
+        .filter(|(_, f)| y >= f.bounds.y && y < f.bounds.bottom())
+        .min_by(|(_, a), (_, b)| distance_x(&a.bounds, x).total_cmp(&distance_x(&b.bounds, x)));
+    if let Some((i, flow)) = level {
+        if let Some(at) = offset_in(i, x.clamp(flow.bounds.x, flow.bounds.x + flow.bounds.width)) {
+            return Some(at);
         }
     }
     let above = flows
+        .list
         .iter()
-        .filter(|f| f.bounds.bottom() <= y)
-        .max_by(|a, b| a.bounds.bottom().total_cmp(&b.bounds.bottom()));
+        .enumerate()
+        .filter(|(_, f)| f.bounds.bottom() <= y)
+        .max_by(|(_, a), (_, b)| a.bounds.bottom().total_cmp(&b.bounds.bottom()));
     match above {
-        Some(flow) => Some((flow.id, len(flow.id))),
-        None => flows.first().map(|f| (f.id, 0)),
+        Some((i, flow)) => Some((i, flow.len)),
+        None => flows.top_level().next().map(|(i, _)| (i, 0)),
     }
 }
 
@@ -386,6 +545,9 @@ mod tests {
         assert!(over_link.text);
         let blank = d.hover(5.0, 45.0);
         assert_eq!(blank, Hover::default());
+        // The line an image alone sits on is no text
+        let d = doc("<body style='margin:0'><p style='margin:0'><img width=40 height=40></p></body>");
+        assert!(!d.hover(60.0, 20.0).text);
     }
 
     /// The rectangles sit where Blitz itself paints a selection, through
@@ -397,9 +559,10 @@ mod tests {
         let mine = d.select(Edge::Start, Edge::End);
         assert_eq!(mine.text, "alpha beta\ngamma\ndelta");
         // Blitz paints the same selection in its highlight colour
-        let (anchor, focus) = (d.caret(Edge::Start).unwrap(), d.caret(Edge::End).unwrap());
+        let flows = d.flows();
+        let (first, last) = (flows.list.first().unwrap(), flows.list.last().unwrap());
         let base: &mut BaseDocument = &mut d.doc;
-        base.set_text_selection(anchor.0, anchor.1, focus.0, focus.1);
+        base.set_text_selection(first.id, 0, last.id, last.len);
         let painted = d.paint();
         let (w, h) = (painted.pixel_width as usize, painted.pixel_height as usize);
         let highlighted = |x: usize, y: usize| painted.rgba[(y * w + x) * 4..][..3] == [180, 213, 255];
@@ -420,6 +583,15 @@ mod tests {
         let bottom = mine.rects.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max) * scale;
         let close = |a: f32, b: usize| (a - b as f32).abs() <= 2.0;
         assert!(close(left, x0) && close(top, y0) && close(right, x1 + 1) && close(bottom, y1 + 1), "mine {left},{top}..{right},{bottom}; painted {x0},{y0}..{x1},{y1}");
+    }
+
+    #[test]
+    fn inline_block_buttons_highlight_their_text_only() {
+        let mut d = doc("<body style='margin:0;font:16px/20px sans-serif'><p style='margin:0'>go <a href='#' style='display:inline-block;padding:20px 60px;background:red'>button</a> now</p></body>");
+        let all = d.select(Edge::Start, Edge::End);
+        assert_eq!(all.text.split_whitespace().collect::<Vec<_>>(), ["go", "button", "now"]);
+        // No rectangle as wide as the button's box (60px padding each side)
+        assert!(all.rects.iter().all(|r| r.width < 100.0), "{:?}", all.rects);
     }
 
     #[test]

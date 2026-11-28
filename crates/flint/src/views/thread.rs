@@ -15,6 +15,7 @@ use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::base::text::{TextView, TextViewStyle};
+use gpui_kit::base::SelectableText;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
@@ -132,6 +133,10 @@ impl FlintApp {
 
     pub fn html_body_mut(&mut self, key: &str) -> Option<&mut HtmlBody> {
         self.thread_mut()?.html.get_mut(key)
+    }
+
+    pub fn html_bodies(&self) -> impl Iterator<Item = &HtmlBody> {
+        self.thread().into_iter().flat_map(|t| t.html.values())
     }
 
     fn thread_mut(&mut self) -> Option<&mut ThreadState> {
@@ -317,7 +322,7 @@ impl FlintApp {
                 if let Some(t) = self.thread_mut() {
                     t.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html));
                 }
-                let rendered = self.html_body(&key, allow, window, cx);
+                let rendered = self.html_body(&key, selection_order(i), allow, window, cx);
                 let (blocked, failed) = self
                     .thread()
                     .and_then(|t| t.html.get(&key))
@@ -363,7 +368,7 @@ impl FlintApp {
             }
             None => {
                 let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
-                div().mt(px(10.)).child(plain_body(text)).into_any_element()
+                div().mt(px(10.)).child(plain_body(i, text)).into_any_element()
             }
         };
 
@@ -708,11 +713,21 @@ fn first_paragraph(text: &str) -> String {
     text.split("\n\n").map(str::trim).find(|p| !p.is_empty()).unwrap_or("").replace('\n', " ")
 }
 
+/// Where message `i` falls in a text selection that runs across the
+/// thread: its paragraphs follow it, in order
+pub fn selection_order(i: usize) -> u64 {
+    (i as u64 + 1) * 100_000
+}
+
 /// text/plain body as paragraphs (blank lines separate; single newlines flow, as in the web view)
-fn plain_body(text: &str) -> Div {
+fn plain_body(i: usize, text: &str) -> Div {
     let mut col = div().flex().flex_col().gap(px(10.)).text_size(px(14.)).line_height(px(23.8)).text_color(c(BODY));
-    for p in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-        col = col.child(div().child(p.replace('\n', " ")));
+    for (k, p) in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
+        col = col.child(
+            SelectableText::new(ElementId::Name(format!("plain-{i}-{k}").into()), p.replace('\n', " "))
+                .document_order(selection_order(i) + k as u64 + 1)
+                .selection_color(ca(ACCENT, 0.3).into()),
+        );
     }
     col
 }
