@@ -105,8 +105,30 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   the v1→v2 table rebuild was ~15 s on a 1 GB database, and v2→v3 adds the FTS build
   (~1.5 s) plus a one-off `VACUUM` of the whole file. A splash/progress window, or running
   migrations off the main thread, would hide it. `crates/flint-core/src/db/mod.rs`.
-- **Medium** — Attachments are skipped entirely; a message with only an attachment looks
-  empty. Needs part metadata + on-demand download. `crates/flint-core/src/google/gmail.rs`.
+- ~~**Medium** — Attachments are skipped entirely; a message with only an attachment looks
+  empty. Needs part metadata + on-demand download. `crates/flint-core/src/google/gmail.rs`.~~
+  Part metadata is stored per message (schema v5, filled in the background for older mail),
+  files show as chips and download on demand, inline `cid:` images render. `731a665`, `da714c7`
+- **Low** — Attachments: the download cache (`~/Library/Caches/flint/attachments`) is never
+  trimmed; every file opened, and every inline image shown, stays until the folder is cleared
+  by hand. Needs a cap and eviction like the image cache. `crates/flint-core/src/attachments.rs`.
+- **Low** — Attachments: a download is one request under the shared 120 s timeout (Gmail's
+  HTTP client, IMAP's per-command deadline), so a 25 MB file on a slow link fails; there is no
+  percentage, no cancel, and the whole file is held in memory before it is written.
+  `crates/flint-core/src/lib.rs` (`download_attachment`).
+- **Low** — Attachments: checked only against fakes and GreenMail. Unverified on real Gmail:
+  that the `fields` mask returns nested parts as expected, which status a stale attachment id
+  gets (400/404/410 all trigger the refresh), and whether attached messages (message/rfc822)
+  always carry an attachmentId (without one and without inline data the download fails).
+  `crates/flint-core/src/google/gmail.rs`, `sync.rs` (`fetch_attachment`).
+- **Low** — Attachments: which parts a body shows inline is guessed from the structure (a
+  Content-ID in multipart/related, or marked inline) until the HTML is stored, so an IMAP
+  message seen before its body is fetched can briefly miss a paperclip, or show one, until the
+  body fill settles it. A text/html or text/plain part that carries a file name (and isn't
+  marked inline) now counts as a file, not a body, on both Gmail and IMAP.
+- **Low** — Attachments: the executable check is by extension and type
+  (`attachments::is_executable`); on Linux nothing is quarantined, and Open / Show in Folder
+  go through the desktop portal, which was not exercised (Xvfb has none).
 - **Medium** — List queries scale with the mailbox, not the page. Every thread-list page and
   the smart-inbox overview aggregate all messages in scope (GROUP BY, then filter/sort/limit):
   50–100 ms per page on 21k conversations, re-run on every mail change and every scroll page.

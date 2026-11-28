@@ -2,7 +2,8 @@
 
 A native desktop email client for Gmail and iCloud Mail, written in Rust with
 [GPUI](https://www.gpui.rs/). Your mail lives in a local SQLite database at
-`~/Library/Application Support/flint/mail.db`.
+`~/Library/Application Support/flint/mail.db`. Attachments are downloaded only when you
+open one (or a message shows one inline), into `~/Library/Caches/flint/attachments`.
 
 - `crates/flint-core`: the mail store, Gmail and IMAP (iCloud) sync, and the outbox
 - `crates/flint`: the UI

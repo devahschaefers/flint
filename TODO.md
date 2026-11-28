@@ -40,7 +40,16 @@ delta). Still open, roughly in order:
   (`NWPathMonitor` isExpensive/isConstrained); tune the open-chance thresholds against real
   open rates (`src/prefetch.rs`); lay out ahead on keyboard selection once the list has
   j/k navigation, and the next/previous conversation while one is open.
-- Attachments: parts are skipped entirely; store metadata + on-demand download to disk.
+- Attachments, received: landed (part metadata per message, background fill for older mail,
+  chips with on-demand download, Save to Downloads, Show in Finder, inline `cid:` images, list
+  paperclip). Next:
+  - Sending attachments: a paperclip in the composer and drag-and-drop, files kept with the
+    draft (local copy + Gmail draft / IMAP APPEND), multipart/mixed from mail-builder, size
+    check against the 25 MB limit; forwarding keeps the original's files.
+  - Trim the download cache (cap + least recently used, as the image cache does).
+  - Quick Look on space over a chip; drag a chip out to Finder.
+  - Search by attachment name and type (`has:attachment`, `filename:pdf`).
+  - Show inline images that failed to load as a placeholder with their alt text.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
 - iCloud account support: landed. IMAP/SMTP behind the same `GmailApi` interface
   (`crates/flint-core/src/imap/`), app-specific password sealed like a refresh token,
