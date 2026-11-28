@@ -186,7 +186,12 @@ impl FlintApp {
         if self.attachment_jobs.get(&key) == Some(&AttJob::Busy) {
             return;
         }
-        self.attachment_jobs.insert(key.clone(), AttJob::Busy);
+        // On disk already: no "Downloading…" flash
+        if self.engine.cached_attachment(&key.account_id, &key.gmail_id, &att).is_none() {
+            self.attachment_jobs.insert(key.clone(), AttJob::Busy);
+        } else {
+            self.attachment_jobs.remove(&key);
+        }
         cx.notify();
         let (k, a) = (key.clone(), att.clone());
         self.bg(
@@ -194,7 +199,10 @@ impl FlintApp {
             move |engine| {
                 let path = engine.download_attachment(&k.account_id, &k.gmail_id, &a)?;
                 Ok::<_, anyhow::Error>(match then {
-                    Then::SaveCopy => (path, engine.save_attachment(&k.account_id, &k.gmail_id, &a).ok()),
+                    Then::SaveCopy => {
+                        let saved = engine.save_attachment(&k.account_id, &k.gmail_id, &a).map_err(|e| format!("{e}"));
+                        (path, Some(saved))
+                    }
                     _ => (path, None),
                 })
             },
@@ -211,12 +219,13 @@ impl FlintApp {
                             Then::Open => cx.open_with_system(&path),
                             Then::Reveal => cx.reveal_path(&path),
                             Then::SaveCopy => match saved {
-                                Some(dest) => {
+                                Some(Ok(dest)) => {
                                     let shown = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
                                     let reveal: Handler = Rc::new(move |_, _, cx| cx.reveal_path(&dest));
                                     this.show_toast_with(format!("Saved “{shown}” to Downloads"), Some("Show".into()), Some(reveal), cx);
                                 }
-                                None => this.show_toast(format!("Couldn't save “{name}” to Downloads"), None, cx),
+                                Some(Err(why)) => this.show_toast(format!("Couldn't save “{name}” to Downloads: {why}"), None, cx),
+                                None => {}
                             },
                         }
                     }
@@ -290,7 +299,11 @@ impl FlintApp {
                     .bg(c(ROW))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(HOVER)).border_color(c(EDGE)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.with_attachment(click_key.clone(), click_att.clone(), Then::Open, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // A draft's block opens the composer on click; a chip in it doesn't
+                        cx.stop_propagation();
+                        this.with_attachment(click_key.clone(), click_att.clone(), Then::Open, cx)
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
