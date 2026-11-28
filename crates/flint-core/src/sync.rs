@@ -12,6 +12,7 @@ use crate::db::{Db, ParsedMessage};
 use crate::google::client_defaults::{GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET};
 use crate::google::gmail::{labels_to_state, GResult, GmailApi, GmailClient, GmailError, ListOpts};
 use crate::google::oauth::{self, RefreshTokenAuth};
+use crate::imap::{normalize_app_password, ImapClient, ImapConfig};
 use crate::notify::Notifier;
 use crate::types::{SyncStatus, WireAccount};
 use anyhow::{anyhow, Result};
@@ -64,6 +65,41 @@ fn unshare(e: Arc<anyhow::Error>) -> anyhow::Error {
     match e.downcast_ref::<GmailError>() {
         Some(g) => g.clone().into(),
         None => anyhow!("{e:#}"),
+    }
+}
+
+/// What to add: the address, its app-specific password, an optional display
+/// name, and server settings (None: the iCloud preset)
+#[derive(Debug, Clone, Default)]
+pub struct NewImapAccount {
+    pub email: String,
+    pub password: String,
+    pub name: Option<String>,
+    pub config: Option<ImapConfig>,
+}
+
+/// "jane.doe@icloud.com" → "Jane Doe"
+fn default_name(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or(email);
+    local
+        .split(['.', '_', '-'])
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A failed login check in words the Settings form can show
+fn login_error(label: &str, host: &str, e: GmailError) -> anyhow::Error {
+    match e.status {
+        401 => anyhow!(
+            "{label} didn't accept that password. Use an app-specific password (account.apple.com → Sign-In and Security → App-Specific Passwords), not your Apple Account password, and check that iCloud Mail is turned on."
+        ),
+        0 => anyhow!("Couldn't reach {host}: {}", e.message),
+        _ => anyhow!("{label} refused the connection: {}", e.message),
     }
 }
 
@@ -130,6 +166,9 @@ impl SyncEngine {
         if let Some(api) = self.apis.lock().unwrap().get(account_id) {
             return Ok(api.clone());
         }
+        if self.db.account_provider(account_id)?.is_some_and(|p| p != "gmail") {
+            return self.imap_api(account_id);
+        }
         let (client_id, client_secret) = self.client_config()?;
         let refresh = self
             .db
@@ -181,6 +220,64 @@ impl SyncEngine {
             .into_iter()
             .find(|a| a.id == account_id)
             .ok_or_else(|| anyhow!("Account vanished during setup"))
+    }
+
+    /// The IMAP client for a non-Gmail account, from its stored settings
+    /// and sealed app-specific password
+    fn imap_api(&self, account_id: &str) -> Result<Arc<dyn GmailApi>> {
+        let json = self.db.imap_config(account_id)?.ok_or_else(|| anyhow!("Account has no server settings — re-add it in Settings"))?;
+        let cfg: ImapConfig = serde_json::from_str(&json)?;
+        let password = self
+            .db
+            .get_refresh_token(account_id)?
+            .ok_or_else(|| anyhow!("Account has no stored password — re-add it in Settings"))?;
+        let api: Arc<dyn GmailApi> = Arc::new(ImapClient::new(self.db.clone(), account_id, cfg, password));
+        Ok(self.apis.lock().unwrap().entry(account_id.to_string()).or_insert(api).clone())
+    }
+
+    /// Check the login, then create (or update the password of) an IMAP
+    /// account and start syncing it. The first scan of the server runs in the
+    /// background with the backfill.
+    pub async fn add_imap_account(self: &Arc<Self>, req: NewImapAccount) -> Result<WireAccount> {
+        let email = req.email.trim().to_lowercase();
+        if !email.contains('@') {
+            return Err(anyhow!("Enter your full iCloud email address."));
+        }
+        let password = normalize_app_password(&req.password);
+        if password.is_empty() {
+            return Err(anyhow!("Enter an app-specific password."));
+        }
+        let cfg = req.config.unwrap_or_else(|| ImapConfig::icloud(&email).with_dev_override());
+        let label = if cfg.provider == "icloud" { "iCloud" } else { "The mail server" };
+        let host = cfg.imap_host.clone();
+        let cfg = ImapClient::probe(cfg, &password).await.map_err(|e| login_error(label, &host, e))?;
+        let name = req.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| default_name(&email));
+        let account_id = match self.db.get_account_by_email(&email)? {
+            Some(existing) => {
+                if self.db.account_provider(&existing.id)?.as_deref() == Some("gmail") {
+                    return Err(anyhow!("{email} is already added as a Gmail account."));
+                }
+                existing.id
+            }
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let color = ACCOUNT_COLORS[self.db.list_accounts()?.len() % ACCOUNT_COLORS.len()];
+                self.db.create_account(&id, &email, &name, color)?;
+                id
+            }
+        };
+        self.db.set_account_provider(&account_id, &cfg.provider)?;
+        self.db.set_imap_config(&account_id, &serde_json::to_string(&cfg)?)?;
+        self.db.save_refresh_token(&account_id, &password)?;
+        self.apis.lock().unwrap().remove(&account_id);
+        // The cursor is opaque for IMAP; the first scan anchors deltas
+        if self.db.get_history_id(&account_id)?.is_none() {
+            self.db.set_history_id(&account_id, "imap:0")?;
+        }
+        log::info!("[sync] added {} account {account_id}", cfg.provider);
+        self.start_backfill(&account_id);
+        self.notifier.mail_changed(true);
+        self.db.get_account(&account_id)?.ok_or_else(|| anyhow!("Account vanished during setup"))
     }
 
     pub fn remove_account(&self, account_id: &str) -> Result<()> {

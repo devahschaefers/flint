@@ -1,0 +1,323 @@
+//! IMAP accounts end to end against a real local IMAP + SMTP server.
+//! Skipped unless `FLINT_IMAP_TEST=host:imap_port:smtp_port` is set, e.g.
+//!
+//! ```sh
+//! docker run -d --rm --name flint-greenmail \
+//!   -e GREENMAIL_OPTS='-Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled -Dgreenmail.users.login=email' \
+//!   -p 127.0.0.1:3025:3025 -p 127.0.0.1:3143:3143 greenmail/standalone:2.1.3
+//! FLINT_IMAP_TEST=127.0.0.1:3143:3025 cargo test -p flint-core imap_live -- --nocapture
+//! ```
+//!
+//! Every run uses fresh synthetic addresses, so runs don't see each other's mail.
+
+use super::*;
+use crate::imap::conn::{self, Conn};
+use crate::imap::{smtp, ImapConfig, Security};
+use crate::sync::NewImapAccount;
+use crate::Engine;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const PASSWORD: &str = "test-password";
+
+fn server() -> Option<(String, u16, u16)> {
+    let spec = std::env::var("FLINT_IMAP_TEST").ok()?;
+    let p: Vec<&str> = spec.split(':').collect();
+    match p[..] {
+        [h, i, s] => Some((h.to_string(), i.parse().ok()?, s.parse().ok()?)),
+        _ => None,
+    }
+}
+
+fn config(email: &str, (host, imap, smtp): &(String, u16, u16), saves_sent: bool) -> ImapConfig {
+    ImapConfig {
+        provider: "imap".into(),
+        email: email.into(),
+        imap_host: host.clone(),
+        imap_port: *imap,
+        imap_security: Security::Plain,
+        imap_username: email.into(),
+        smtp_host: host.clone(),
+        smtp_port: *smtp,
+        smtp_security: Security::Plain,
+        smtp_username: email.into(),
+        server_may_save_sent: saves_sent,
+    }
+}
+
+fn mb(addr: &str) -> Mailbox {
+    Mailbox { name: None, address: addr.into() }
+}
+
+/// Mailbox → (Message-ID, flags) for everything on the server
+async fn server_state(c: &mut Conn) -> BTreeMap<String, Vec<(String, Vec<String>)>> {
+    let mut out = BTreeMap::new();
+    for m in c.list().await.unwrap() {
+        if m.no_select {
+            continue;
+        }
+        let st = c.status(&m.name).await.unwrap();
+        let mut rows = Vec::new();
+        if st.exists > 0 {
+            c.select(&m.name).await.unwrap();
+            for f in c.uid_fetch("1:*", "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])").await.unwrap() {
+                let info = crate::imap::parse::parse_header_block(f.header().unwrap_or_default());
+                let mut flags: Vec<String> = f.flags().map(|fl| format!("{fl:?}")).collect();
+                flags.sort();
+                rows.push((info.message_id.unwrap_or_default(), flags));
+            }
+        }
+        rows.sort();
+        out.insert(m.name.clone(), rows);
+    }
+    out
+}
+
+fn wait_until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn messages(t: &TestDb, account: &str) -> Vec<WireMessage> {
+    t.db().query_window(10_000).unwrap().into_iter().filter(|m| m.account_id == account).collect()
+}
+
+fn by_hdr<'a>(ms: &'a [WireMessage], hdr: &str) -> &'a WireMessage {
+    ms.iter().find(|m| m.message_id_hdr.as_deref() == Some(hdr)).unwrap_or_else(|| panic!("no message {hdr}"))
+}
+
+fn raw_mail(from: &str, to: &str, mid: &str, subject: &str, extra_headers: &str, body: &str) -> Vec<u8> {
+    format!(
+        "From: Friend <{from}>\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\nMIME-Version: 1.0\r\n{extra_headers}\r\n{body}"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn imap_live_add_backfill_act_send_and_delta() {
+    let Some(srv) = server() else {
+        eprintln!("FLINT_IMAP_TEST not set; skipping the live IMAP test");
+        return;
+    };
+    let run = &uuid::Uuid::new_v4().to_string()[..8];
+    let me = format!("me-{run}@example.com");
+    let friend = format!("friend-{run}@example.com");
+    let my_cfg = config(&me, &srv, true);
+    let friend_cfg = config(&friend, &srv, false);
+    let t = fresh();
+    let engine = Engine::build(t.store.clone(), || {});
+    let rt = || engine.inner.rt();
+
+    // ---- mail waiting before the account is added ----
+    let deliver = |raw: Vec<u8>| rt().block_on(smtp::send(&friend_cfg, PASSWORD, std::slice::from_ref(&me), &raw)).unwrap();
+    deliver(raw_mail(&friend, &me, "<root@test>", "Plans", "Content-Type: text/plain; charset=utf-8\r\n", "Lunch on Friday?\r\n"));
+    deliver(raw_mail(
+        &friend,
+        &me,
+        "<news@test>",
+        "Weekly digest",
+        "List-Unsubscribe: <mailto:unsub@example.com>\r\nContent-Type: text/html; charset=utf-8\r\n",
+        "<h1>Digest</h1><p>Five things this week</p>\r\n",
+    ));
+    deliver(raw_mail(
+        &friend,
+        &me,
+        "<reply1@test>",
+        "Re: Plans",
+        "In-Reply-To: <root@test>\r\nReferences: <root@test>\r\nContent-Type: text/plain\r\n",
+        "Or Saturday.\r\n",
+    ));
+    // Over the whole-message limit: only its text part may be downloaded
+    let attachment = "QUJD".repeat(400_000);
+    deliver(raw_mail(
+        &friend,
+        &me,
+        "<big@test>",
+        "Slides",
+        "Content-Type: multipart/mixed; boundary=XX\r\n",
+        &format!(
+            "--XX\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHere are the slides, gr=FC=DFe.\r\n--XX\r\nContent-Type: application/pdf; name=deck.pdf\r\nContent-Disposition: attachment; filename=deck.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n{attachment}\r\n--XX--\r\n"
+        ),
+    ));
+
+    // ---- a wrong login is refused before anything is saved (any login works on
+    // GreenMail with auth disabled, so point at a closed port instead) ----
+    let mut dead = my_cfg.clone();
+    dead.imap_port = 1;
+    let err = engine
+        .add_imap_account(NewImapAccount { email: me.clone(), password: PASSWORD.into(), name: None, config: Some(dead) })
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("Couldn't reach"), "{err:#}");
+    assert!(t.db().list_accounts().unwrap().is_empty());
+
+    // ---- add + backfill ----
+    let account = engine
+        .add_imap_account(NewImapAccount { email: me.clone(), password: PASSWORD.into(), name: Some("Me".into()), config: Some(my_cfg.clone()) })
+        .unwrap();
+    assert_eq!(account.provider, "imap");
+    assert_eq!(account.name, "Me");
+    let id = account.id.clone();
+    // The password is stored sealed, not in the config
+    assert!(!t.db().imap_config(&id).unwrap().unwrap().contains(PASSWORD));
+    wait_until("backfill", 60, || {
+        let s = t.db().get_backfill_state(&id).unwrap().unwrap();
+        s.done && t.db().count_missing_bodies(&id).unwrap() == 0 && t.db().count_messages(&id).unwrap() == 4
+    });
+    let ms = messages(&t, &id);
+    let root = by_hdr(&ms, "<root@test>");
+    let reply = by_hdr(&ms, "<reply1@test>");
+    let news = by_hdr(&ms, "<news@test>");
+    let big = by_hdr(&ms, "<big@test>");
+    assert_eq!(root.thread_key, reply.thread_key, "replies thread with their root");
+    assert_ne!(root.thread_key, news.thread_key);
+    assert_eq!((root.folder, root.seen, root.category.as_str()), (Folder::Inbox, false, "people"));
+    assert_eq!(root.body_text.trim(), "Lunch on Friday?");
+    assert_eq!(root.snippet, "Lunch on Friday?");
+    assert_eq!(root.from, Mailbox { name: Some("Friend".into()), address: friend.clone() });
+    assert_eq!(news.category, "notifications");
+    assert_eq!(news.body_text, "Digest\nFive things this week");
+    assert!(news.body_html.as_deref().unwrap().contains("<h1>Digest</h1>"));
+    assert_eq!(big.body_text.trim(), "Here are the slides, grüße.");
+
+    // ---- read, flag, archive (MOVE), trash (COPY fallback) ----
+    let thread = |m: &WireMessage| ThreadRef { account_id: id.clone(), thread_key: m.thread_key.clone() };
+    let drain = || rt().block_on(engine.inner.outbox.drain()).unwrap();
+    engine.thread_action(&[thread(root)], ThreadAction::MarkSeen).unwrap();
+    engine.thread_action(&[thread(news)], ThreadAction::ToggleFlagged).unwrap();
+    engine.thread_action(&[thread(news)], ThreadAction::Archive).unwrap();
+    drain();
+    crate::imap::NO_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    engine.thread_action(&[thread(big)], ThreadAction::Trash).unwrap();
+    drain();
+    crate::imap::NO_MOVE.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(engine.list_outbox().unwrap().is_empty(), "{:?}", engine.list_outbox().unwrap());
+    let mut probe = rt().block_on(conn::connect(&my_cfg, &me, PASSWORD)).unwrap();
+    let state = rt().block_on(server_state(&mut probe));
+    let ids_in = |mbox: &str| state.get(mbox).map(|v| v.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(ids_in("INBOX"), vec!["<reply1@test>", "<root@test>"]);
+    assert_eq!(ids_in("Archive"), vec!["<news@test>"]);
+    assert_eq!(ids_in("Deleted Messages"), vec!["<big@test>"]);
+    let flags_of = |mbox: &str, hdr: &str| state[mbox].iter().find(|(m, _)| m == hdr).unwrap().1.clone();
+    assert!(flags_of("INBOX", "<root@test>").contains(&"Seen".to_string()));
+    assert!(flags_of("Archive", "<news@test>").contains(&"Flagged".to_string()));
+    // Our own moves are already in the map: a delta finds nothing to change
+    rt().block_on(engine.sync_engine().delta_inner(&id)).unwrap();
+    let ms = messages(&t, &id);
+    assert_eq!(by_hdr(&ms, "<news@test>").folder, Folder::Archive);
+    assert!(by_hdr(&ms, "<news@test>").flagged);
+    assert_eq!(by_hdr(&ms, "<big@test>").folder, Folder::Trash);
+    assert!(by_hdr(&ms, "<root@test>").seen);
+    // ...and back to the inbox
+    engine.thread_action(&[thread(by_hdr(&ms, "<news@test>"))], ThreadAction::Inbox).unwrap();
+    drain();
+
+    // ---- drafts: saved, replaced, deleted ----
+    let draft_input = |text: &str, hdr: Option<String>| LocalMessageInput {
+        account_id: id.clone(),
+        message_id_hdr: hdr,
+        to: vec![mb(&friend)],
+        cc: vec![],
+        subject: "Draft".into(),
+        text: text.into(),
+        html: None,
+        in_reply_to: None,
+        references: vec![],
+        thread_id: None,
+        category: None,
+    };
+    let hdr = engine.save_draft(draft_input("first", None)).unwrap();
+    drain();
+    engine.save_draft(draft_input("second", Some(hdr.clone()))).unwrap();
+    drain();
+    let state = rt().block_on(server_state(&mut probe));
+    assert_eq!(state["Drafts"].len(), 1, "an updated draft replaces the old version: {state:?}");
+    assert!(state["Drafts"][0].1.contains(&"Draft".to_string()));
+    engine.delete_local(&id, &hdr).unwrap();
+    drain();
+    let state = rt().block_on(server_state(&mut probe));
+    assert!(state["Drafts"].is_empty(), "{state:?}");
+
+    // ---- send a reply: SMTP out, copy in Sent, threaded, parent answered ----
+    let ms = messages(&t, &id);
+    let root = by_hdr(&ms, "<root@test>").clone();
+    let sent_hdr = engine
+        .queue_send(
+            LocalMessageInput {
+                account_id: id.clone(),
+                message_id_hdr: None,
+                to: vec![mb(&friend)],
+                cc: vec![],
+                subject: "Re: Plans".into(),
+                text: "Friday works.".into(),
+                html: Some("<p>Friday works.</p>".into()),
+                in_reply_to: Some("<root@test>".into()),
+                references: vec!["<root@test>".into()],
+                thread_id: root.thread_id.clone(),
+                category: None,
+            },
+            T0,
+        )
+        .unwrap();
+    drain();
+    let ms = messages(&t, &id);
+    let sent = by_hdr(&ms, &sent_hdr);
+    assert_eq!(sent.state, MessageState::Synced, "{:?}", sent.send_error);
+    assert_eq!(sent.folder, Folder::Sent);
+    assert_eq!(sent.thread_key, root.thread_key, "the reply joins the conversation");
+    let state = rt().block_on(server_state(&mut probe));
+    assert_eq!(ids_in_state(&state, "Sent Messages"), vec![sent_hdr.clone()]);
+    assert!(flags_of_state(&state, "INBOX", "<root@test>").contains(&"Answered".to_string()));
+    let mut friend_probe = rt().block_on(conn::connect(&friend_cfg, &friend, PASSWORD)).unwrap();
+    let friend_state = rt().block_on(server_state(&mut friend_probe));
+    assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.clone()]);
+
+    // ---- changes made elsewhere arrive with the next delta ----
+    deliver(raw_mail(
+        &friend,
+        &me,
+        "<reply2@test>",
+        "Re: Plans",
+        "In-Reply-To: <reply1@test>\r\nReferences: <root@test> <reply1@test>\r\nContent-Type: text/plain\r\n",
+        "See you then.\r\n",
+    ));
+    rt().block_on(async {
+        // Another client flags the root and deletes the digest for good
+        probe.select("INBOX").await.unwrap();
+        let root_uid = probe.uid_search("HEADER Message-ID \"<root@test>\"").await.unwrap();
+        probe.uid_store(&crate::imap::uid_set(&root_uid), "+FLAGS (\\Flagged)").await.unwrap();
+        let news_uid = probe.uid_search("HEADER Message-ID \"<news@test>\"").await.unwrap();
+        probe.delete_uids(&crate::imap::uid_set(&news_uid)).await.unwrap();
+        // ...and files the first reply away
+        let reply_uid = probe.uid_search("HEADER Message-ID \"<reply1@test>\"").await.unwrap();
+        probe.uid_move(&crate::imap::uid_set(&reply_uid), "Archive").await.unwrap();
+    });
+    rt().block_on(engine.sync_engine().delta_inner(&id)).unwrap();
+    let ms = messages(&t, &id);
+    let fresh_reply = by_hdr(&ms, "<reply2@test>");
+    assert_eq!(fresh_reply.thread_key, root.thread_key);
+    assert_eq!(fresh_reply.body_text.trim(), "See you then.");
+    assert_eq!(fresh_reply.folder, Folder::Inbox);
+    assert!(by_hdr(&ms, "<root@test>").flagged);
+    assert!(ms.iter().all(|m| m.message_id_hdr.as_deref() != Some("<news@test>")), "deleted elsewhere");
+    assert_eq!(by_hdr(&ms, "<reply1@test>").folder, Folder::Archive);
+    // A second delta with nothing new changes nothing
+    let before = messages(&t, &id);
+    rt().block_on(engine.sync_engine().delta_inner(&id)).unwrap();
+    assert_eq!(messages(&t, &id), before);
+
+    // ---- removing the account forgets its map too ----
+    engine.remove_account(&id).unwrap();
+    assert!(t.db().imap_mailboxes(&id).unwrap().is_empty());
+    assert!(t.db().imap_config(&id).unwrap().is_none());
+}
+
+fn ids_in_state(state: &BTreeMap<String, Vec<(String, Vec<String>)>>, mbox: &str) -> Vec<String> {
+    state.get(mbox).map(|v| v.iter().map(|(m, _)| m.clone()).collect()).unwrap_or_default()
+}
+
+fn flags_of_state(state: &BTreeMap<String, Vec<(String, Vec<String>)>>, mbox: &str, hdr: &str) -> Vec<String> {
+    state[mbox].iter().find(|(m, _)| m == hdr).map(|(_, f)| f.clone()).unwrap_or_default()
+}

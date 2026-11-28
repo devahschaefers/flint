@@ -1,4 +1,5 @@
-//! Flint's backend: the mail store, Gmail sync, and the outbox.
+//! Flint's backend: the mail store, sync (Gmail's REST API, or IMAP/SMTP for
+//! iCloud, both behind `google::gmail::GmailApi`), and the outbox.
 //!
 //! Two handles make up the public surface the GPUI app uses:
 //!
@@ -34,6 +35,8 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
+pub use imap::{looks_like_app_password, ImapConfig};
+pub use sync::NewImapAccount;
 pub use types::*;
 
 use anyhow::Result;
@@ -295,6 +298,13 @@ impl Engine {
     pub fn add_account(&self) -> Result<WireAccount> {
         let sync = self.inner.sync.clone();
         self.block_on(async move { sync.add_account().await })
+    }
+
+    /// Check an IMAP login (iCloud preset unless `config` says otherwise),
+    /// then add the account; returns once it exists and is syncing
+    pub fn add_imap_account(&self, req: sync::NewImapAccount) -> Result<WireAccount> {
+        let sync = self.inner.sync.clone();
+        self.block_on(async move { sync.add_imap_account(req).await })
     }
 
     pub fn remove_account(&self, account_id: &str) -> Result<()> {
