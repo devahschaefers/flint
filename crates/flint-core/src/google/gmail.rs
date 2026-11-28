@@ -1076,6 +1076,137 @@ mod tests {
         assert_eq!(decode_part_data("aGVs\nbG8"), "hello");
     }
 
+    fn hdrs(pairs: &[(&str, &str)]) -> serde_json::Value {
+        json!(pairs.iter().map(|(n, v)| json!({ "name": n, "value": v })).collect::<Vec<_>>())
+    }
+
+    /// mixed[ related[ alternative[plain, html], logo ], pdf, unreferenced image, notes.txt (data inline), calendar alt ]
+    fn newsletter_with_files() -> serde_json::Value {
+        json!({
+            "partId": "", "mimeType": "multipart/mixed",
+            "parts": [
+                { "partId": "0", "mimeType": "multipart/related", "parts": [
+                    { "partId": "0.0", "mimeType": "multipart/alternative", "parts": [
+                        { "partId": "0.0.0", "mimeType": "text/plain", "body": { "data": b64("Plain version of the newsletter."), "size": 31 } },
+                        { "partId": "0.0.1", "mimeType": "text/html", "body": { "data": b64(r#"<p><img src="cid:logo@news"> Hello</p>"#) } }
+                    ]},
+                    { "partId": "0.1", "mimeType": "image/png", "filename": "logo.png",
+                      "headers": hdrs(&[("Content-ID", "<logo@news>"), ("Content-Disposition", "inline; filename=logo.png")]),
+                      "body": { "attachmentId": "ATT-logo", "size": 1234 } }
+                ]},
+                { "partId": "1", "mimeType": "application/pdf", "filename": "Q3 plan.pdf",
+                  "headers": hdrs(&[("Content-Disposition", "attachment; filename=\"Q3 plan.pdf\"")]),
+                  "body": { "attachmentId": "ATT-pdf", "size": 48200 } },
+                { "partId": "2", "mimeType": "image/jpeg", "filename": "",
+                  "headers": hdrs(&[("Content-ID", "<unused@news>")]),
+                  "body": { "attachmentId": "ATT-jpg", "size": 900 } },
+                { "partId": "3", "mimeType": "text/plain", "filename": "notes.txt",
+                  "headers": hdrs(&[("Content-Disposition", "attachment; filename=notes.txt")]),
+                  "body": { "data": b64("attached notes") } },
+                { "partId": "4", "mimeType": "text/calendar", "body": { "data": b64("BEGIN:VCALENDAR") } },
+                { "partId": "5", "mimeType": "application/octet-stream", "body": { "size": 0 } }
+            ]
+        })
+    }
+
+    #[test]
+    fn records_every_file_and_inline_image_of_a_full_fetch() {
+        let p = parse_gmail_message(&message(newsletter_with_files()), BodyState::Full);
+        assert_eq!(p.body_text, "Plain version of the newsletter.", "a named text part is a file, not the body");
+        let atts = p.attachments.expect("full fetches record attachments");
+        let summary: Vec<(&str, &str, &str, i64, bool)> =
+            atts.iter().map(|a| (a.part_id.as_str(), a.filename.as_str(), a.mime_type.as_str(), a.size, a.inline)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("0.1", "logo.png", "image/png", 1234, true),
+                ("1", "Q3 plan.pdf", "application/pdf", 48200, false),
+                ("2", "", "image/jpeg", 900, false),
+                ("3", "notes.txt", "text/plain", 14, false),
+            ]
+        );
+        assert_eq!(atts.iter().map(|a| a.idx).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        assert_eq!(atts[0].content_id.as_deref(), Some("logo@news"));
+        assert_eq!(atts[0].disposition.as_deref(), Some("inline"));
+        assert_eq!(atts[0].fetch_id.as_deref(), Some("ATT-logo"));
+        assert_eq!(atts[1].disposition.as_deref(), Some("attachment"));
+        // A Content-ID the HTML never references is a file to offer
+        assert_eq!(atts[2].content_id.as_deref(), Some("unused@news"));
+        assert_eq!(atts[2].display_name(), "image.jpg");
+        // Small parts come with their data and no attachment id
+        assert_eq!(atts[3].fetch_id, None);
+    }
+
+    #[test]
+    fn the_structure_alone_guesses_which_parts_are_inline() {
+        let p: MessagePart = serde_json::from_value(newsletter_with_files()).unwrap();
+        let atts = extract_attachments(Some(&p));
+        // Without the HTML: a Content-ID in a multipart/related is inline,
+        // one elsewhere without an inline disposition is a file
+        assert_eq!(atts.iter().map(|a| a.inline).collect::<Vec<_>>(), vec![true, false, false, false]);
+    }
+
+    #[test]
+    fn metadata_fetches_leave_attachments_unknown() {
+        let p = parse_gmail_message(&message(newsletter_with_files()), BodyState::Missing);
+        assert_eq!(p.attachments, None);
+        let plain = parse_gmail_message(&message(part("text/plain", "just text")), BodyState::Full);
+        assert_eq!(plain.attachments, Some(vec![]));
+    }
+
+    #[test]
+    fn an_attachment_only_message_is_its_own_part() {
+        let m = message(json!({ "partId": "", "mimeType": "application/pdf", "filename": "scan.pdf", "body": { "attachmentId": "A1", "size": 5 } }));
+        let p = parse_gmail_message(&m, BodyState::Full);
+        assert_eq!(p.body_text, "");
+        let atts = p.attachments.unwrap();
+        assert_eq!(atts.len(), 1);
+        assert_eq!((atts[0].part_id.as_str(), atts[0].filename.as_str(), atts[0].inline), ("", "scan.pdf", false));
+    }
+
+    #[test]
+    fn an_attached_message_is_one_attachment() {
+        let m = message(json!({ "mimeType": "multipart/mixed", "parts": [
+            part("text/plain", "Forwarding this."),
+            { "partId": "1", "mimeType": "message/rfc822", "filename": "", "body": { "attachmentId": "M1", "size": 2000 }, "parts": [
+                part("text/plain", "the inner message"),
+                { "partId": "1.1", "mimeType": "image/png", "filename": "inner.png", "body": { "attachmentId": "I1", "size": 10 } }
+            ]}
+        ]}));
+        let p = parse_gmail_message(&m, BodyState::Full);
+        let atts = p.attachments.unwrap();
+        assert_eq!(atts.len(), 1);
+        assert_eq!((atts[0].mime_type.as_str(), atts[0].display_name().as_str()), ("message/rfc822", "message.eml"));
+        assert_eq!(p.body_text, "Forwarding this.");
+    }
+
+    #[test]
+    fn finds_parts_by_id() {
+        let p: MessagePart = serde_json::from_value(newsletter_with_files()).unwrap();
+        assert_eq!(find_part(&p, "0.1").and_then(|x| x.filename.as_deref()), Some("logo.png"));
+        assert_eq!(find_part(&p, "").and_then(|x| x.mime_type.as_deref()), Some("multipart/mixed"));
+        assert!(find_part(&p, "9").is_none());
+    }
+
+    #[test]
+    fn the_fields_mask_keeps_structure_and_drops_data() {
+        assert_eq!(
+            attachment_fields(1),
+            "id,payload(partId,mimeType,filename,headers(name,value),body(size,attachmentId),parts(partId,mimeType,filename,headers(name,value),body(size,attachmentId)))"
+        );
+        let full = attachment_fields(PART_DEPTH);
+        assert_eq!(full.matches("parts(").count(), PART_DEPTH);
+        assert!(!full.contains("data"));
+        assert_eq!(full.matches('(').count(), full.matches(')').count());
+    }
+
+    #[test]
+    fn decodes_attachment_bytes_exactly() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode_part_bytes(&b64url(&bytes)), bytes);
+        assert_eq!(decode_part_bytes(&base64::engine::general_purpose::STANDARD.encode(&bytes)), bytes);
+    }
+
     #[test]
     fn error_messages_come_from_google_json() {
         assert_eq!(error_message(r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#, 404), "Requested entity was not found.");

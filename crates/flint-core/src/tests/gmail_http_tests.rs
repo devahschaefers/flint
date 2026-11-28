@@ -2,6 +2,7 @@
 //! the 401 refresh, and error mapping (the TS adapter leaned on the SDK for these)
 
 use crate::google::gmail::*;
+use crate::types::Attachment;
 use crate::google::oauth::TokenSource;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -262,4 +263,54 @@ async fn history_is_normalized() {
     );
     let target = m.seen.lock().unwrap()[0].target.clone();
     assert!(target.contains("startHistoryId=5") && target.contains("maxResults=100"));
+}
+
+#[tokio::test]
+async fn attachment_parts_come_from_a_masked_full_fetch() {
+    let m = mock(vec![
+        (
+            200,
+            r#"{"id":"g1","payload":{"partId":"","mimeType":"multipart/mixed","parts":[
+                {"partId":"0","mimeType":"text/plain","body":{"size":5}},
+                {"partId":"1","mimeType":"application/pdf","filename":"a.pdf","body":{"size":9,"attachmentId":"ATT1"}}]}}"#,
+        ),
+        (404, r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#),
+    ])
+    .await;
+    let (c, _) = client(&m);
+    let got = c.list_attachments(&["g1".to_string(), "gone".to_string()]).await.unwrap();
+    assert_eq!(got.len(), 2);
+    let atts = got[0].as_ref().unwrap();
+    assert_eq!(atts.len(), 1);
+    assert_eq!((atts[0].part_id.as_str(), atts[0].filename.as_str(), atts[0].fetch_id.as_deref()), ("1", "a.pdf", Some("ATT1")));
+    assert_eq!(got[1], None);
+    let seen = m.seen.lock().unwrap().clone();
+    let target = path_of(&seen[0]);
+    assert!(target.starts_with("/messages/g1?format=full&fields="), "{target}");
+    let fields: String = url::form_urlencoded::parse(target.split_once('?').unwrap().1.as_bytes())
+        .find(|(k, _)| k == "fields")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    assert_eq!(fields, attachment_fields(PART_DEPTH));
+}
+
+#[tokio::test]
+async fn attachments_download_by_id_or_from_the_message() {
+    let m = mock(vec![
+        (200, r#"{"size":3,"data":"AAEC_w"}"#),
+        (
+            200,
+            r#"{"id":"g1","payload":{"partId":"","mimeType":"multipart/mixed","parts":[
+                {"partId":"1","mimeType":"text/plain","filename":"n.txt","body":{"size":5,"data":"aGVsbG8"}}]}}"#,
+        ),
+    ])
+    .await;
+    let (c, _) = client(&m);
+    let by_id = Attachment { part_id: "1".into(), fetch_id: Some("ATT1".into()), ..Default::default() };
+    assert_eq!(c.get_attachment("g1", &by_id).await.unwrap(), vec![0, 1, 2, 255]);
+    let inline_data = Attachment { part_id: "1".into(), ..Default::default() };
+    assert_eq!(c.get_attachment("g1", &inline_data).await.unwrap(), b"hello");
+    let seen = m.seen.lock().unwrap().clone();
+    assert_eq!(path_of(&seen[0]), "/messages/g1/attachments/ATT1");
+    assert_eq!(path_of(&seen[1]), "/messages/g1?format=full");
 }

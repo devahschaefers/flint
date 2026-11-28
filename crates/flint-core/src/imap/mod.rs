@@ -1211,6 +1211,95 @@ mod tests {
         assert_eq!(uid_set(&[]), "");
     }
 
+    use async_imap::imap_proto::{AttributeValue, Response};
+
+    /// Run `check` on the BODYSTRUCTURE of a canned FETCH response
+    fn with_structure(bs: &str, check: impl FnOnce(&BodyStructure<'_>)) {
+        let line = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {bs})\r\n");
+        let (_, resp) = Response::parse(line.as_bytes()).expect("canned BODYSTRUCTURE parses");
+        let Response::Fetch(_, attrs) = resp else { panic!("not a FETCH") };
+        let found = attrs.iter().find_map(|a| match a {
+            AttributeValue::BodyStructure(b) => Some(b),
+            _ => None,
+        });
+        check(found.expect("a BODYSTRUCTURE"));
+    }
+
+    const PLAIN: &str = r#"("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 30 1 NIL NIL NIL NIL)"#;
+    const HTML: &str = r#"("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "BASE64" 60 1 NIL NIL NIL NIL)"#;
+    const PNG: &str = r#"("IMAGE" "PNG" ("NAME" "logo.png") "<logo@x>" NIL "BASE64" 780 NIL ("INLINE" ("FILENAME" "logo.png")) NIL NIL)"#;
+    const PDF: &str = r#"("APPLICATION" "PDF" ("NAME" "=?UTF-8?B?UsOpc3Vtw6kucGRm?=") NIL NIL "BASE64" 78000 NIL ("ATTACHMENT" ("FILENAME*" "utf-8''R%C3%A9sum%C3%A9.pdf")) NIL NIL)"#;
+    const NOTES: &str = r#"("TEXT" "PLAIN" ("CHARSET" "us-ascii" "NAME" "notes.txt") NIL NIL "QUOTED-PRINTABLE" 20 2 NIL ("ATTACHMENT" ("FILENAME" "notes.txt")) NIL NIL)"#;
+    const FWD: &str = r#"("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 500 (NIL "Fwd" NIL NIL NIL NIL NIL NIL NIL "<in@x>") ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1 NIL NIL NIL NIL) 12 NIL NIL NIL NIL)"#;
+    const CAL: &str = r#"("TEXT" "CALENDAR" ("METHOD" "REQUEST") NIL NIL "7BIT" 40 2 NIL NIL NIL NIL)"#;
+
+    fn newsletter() -> String {
+        let alt = format!(r#"({PLAIN}{HTML}{CAL} "ALTERNATIVE" ("BOUNDARY" "alt") NIL NIL NIL)"#);
+        let related = format!(r#"({alt}{PNG} "RELATED" ("BOUNDARY" "rel") NIL NIL NIL)"#);
+        format!(r#"({related}{PDF}{NOTES}{FWD} "MIXED" ("BOUNDARY" "mix") NIL NIL NIL)"#)
+    }
+
+    #[test]
+    fn bodystructure_gives_every_attachment_and_its_section() {
+        with_structure(&newsletter(), |bs| {
+            let atts = attachments_from_structure(bs);
+            let summary: Vec<(&str, &str, &str, i64, bool, Option<&str>)> = atts
+                .iter()
+                .map(|a| (a.part_id.as_str(), a.filename.as_str(), a.mime_type.as_str(), a.size, a.inline, a.encoding.as_deref()))
+                .collect();
+            assert_eq!(
+                summary,
+                vec![
+                    ("1.2", "logo.png", "image/png", 570, true, Some("base64")),
+                    ("2", "Résumé.pdf", "application/pdf", 57000, false, Some("base64")),
+                    ("3", "notes.txt", "text/plain", 20, false, Some("quoted-printable")),
+                    ("4", "", "message/rfc822", 500, false, Some("7bit")),
+                ]
+            );
+            assert_eq!(atts[0].content_id.as_deref(), Some("logo@x"));
+            assert_eq!(atts[0].disposition.as_deref(), Some("inline"));
+            assert_eq!(atts[1].disposition.as_deref(), Some("attachment"));
+            assert_eq!(atts[3].display_name(), "message.eml");
+            assert_eq!(atts.iter().map(|a| a.idx).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+            // ...and the bodies are still found, not the attached text file
+            let plan = plan_parts(bs);
+            assert_eq!(plan.text.map(|p| p.path), Some(vec![1, 1, 1]));
+            assert_eq!(plan.html.map(|p| p.path), Some(vec![1, 1, 2]));
+            assert!(plan.has_calendar);
+        });
+    }
+
+    #[test]
+    fn a_message_that_is_only_an_attachment_is_section_1() {
+        let bs = r#"("APPLICATION" "PDF" ("NAME" "scan.pdf") NIL NIL "BASE64" 156 NIL ("ATTACHMENT" ("FILENAME" "scan.pdf")) NIL NIL)"#;
+        with_structure(bs, |bs| {
+            let atts = attachments_from_structure(bs);
+            assert_eq!(atts.len(), 1);
+            assert_eq!((atts[0].part_id.as_str(), atts[0].filename.as_str()), ("1", "scan.pdf"));
+        });
+        // Plain mail has none
+        with_structure(PLAIN, |bs| assert!(attachments_from_structure(bs).is_empty()));
+    }
+
+    #[test]
+    fn decodes_parts_fetched_alone() {
+        assert_eq!(parse::decode_transfer("base64", b"AAEC/w==\r\n"), vec![0u8, 1, 2, 255]);
+        assert_eq!(parse::decode_transfer("BASE64", b"aGVs\r\nbG8=\r\n"), b"hello");
+        assert_eq!(parse::decode_transfer("quoted-printable", b"caf=C3=A9 =\r\nau lait"), "café au lait".as_bytes());
+        assert_eq!(parse::decode_transfer("7bit", b"as is\r\n"), b"as is\r\n");
+        assert_eq!(parse::decode_transfer("binary", &[0, 159, 146, 150]), vec![0, 159, 146, 150]);
+    }
+
+    #[test]
+    fn file_names_decode_from_any_encoding() {
+        let name = |ct: &[(&str, &str)], disp: Option<(&str, &[(&str, &str)])>| parse::decode_filename("application/pdf", ct, disp);
+        assert_eq!(name(&[("NAME", "plain.pdf")], None), "plain.pdf");
+        assert_eq!(name(&[("NAME", "=?UTF-8?B?UsOpc3Vtw6kucGRm?=")], None), "Résumé.pdf");
+        assert_eq!(name(&[], Some(("ATTACHMENT", &[("FILENAME*", "utf-8''R%C3%A9sum%C3%A9.pdf")]))), "Résumé.pdf");
+        assert_eq!(name(&[("NAME", "a \"quoted\" name.pdf")], None), "a \"quoted\" name.pdf");
+        assert_eq!(name(&[], Some(("ATTACHMENT", &[]))), "");
+    }
+
     #[test]
     fn quotes_imap_strings() {
         assert_eq!(quote("<a\"b\\c@x>"), "\"<a\\\"b\\\\c@x>\"");

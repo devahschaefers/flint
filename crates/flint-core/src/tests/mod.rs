@@ -2,6 +2,7 @@
 //! Every test opens its own database in a temp
 //! directory; nothing here touches the real mailbox or the keychain.
 
+mod attachment_tests;
 mod db_tests;
 mod engine_tests;
 mod gmail_http_tests;
