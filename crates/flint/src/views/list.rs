@@ -534,7 +534,13 @@ impl FlintApp {
         let menu_ref = r.clone();
         div()
             .id(("thread", ix))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(("thread", ix), *h, cx)))
+            .on_hover(cx.listener({
+                let r = r.clone();
+                move |this, h: &bool, window, cx| {
+                    this.set_row_hover(("thread", ix), *h, cx);
+                    this.hover_thread(&r, *h, window, cx);
+                }
+            }))
             .mx(px(-12.))
             .px(px(12.))
             .py(px(10.))

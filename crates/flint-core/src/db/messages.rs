@@ -5,11 +5,11 @@ use super::Db;
 use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, DEFAULT_CODEC};
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
-use crate::types::{Folder, LocalMessageInput, Mailbox, MessageState, WireMessage};
+use crate::types::{Folder, LocalMessageInput, Mailbox, MessageState, PrefetchCandidate, SenderReads, WireMessage};
 use anyhow::Result;
 use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// 'missing': metadata-only row whose bodies are still to be fetched
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -556,6 +556,74 @@ impl Db {
             }
             out.remaining = count_uncompacted_on(tx)? as u64;
             Ok(out)
+        })
+    }
+
+    // ---------- image prefetch ----------
+
+    /// Inbox messages with an HTML body since `since_ms`, newest first
+    pub fn prefetch_candidates(&self, since_ms: i64, limit: usize) -> Result<Vec<PrefetchCandidate>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT m.account_id, m.thread_key, m.date, m.seen, m.flagged, m.important, m.category,
+                        lower(m.from_addr),
+                        EXISTS (SELECT 1 FROM messages o JOIN accounts a ON a.id = o.account_id
+                                WHERE o.account_id = m.account_id AND o.thread_key = m.thread_key
+                                  AND lower(o.from_addr) = lower(a.email)),
+                        m.body_html, m.body_codec
+                 FROM messages m
+                 WHERE m.date >= ? AND m.folder = 'inbox' AND m.body_html IS NOT NULL AND m.body_state = 'full'
+                 ORDER BY m.date DESC LIMIT ?",
+            )?;
+            let rows = stmt.query_map(params![since_ms, limit as i64], |r| {
+                let stored = StoredBody::from_ref(r.get_ref(9)?);
+                let codec: String = r.get(10)?;
+                Ok((
+                    PrefetchCandidate {
+                        account_id: r.get(0)?,
+                        thread_key: r.get(1)?,
+                        date_ms: r.get(2)?,
+                        seen: r.get::<_, i64>(3)? != 0,
+                        flagged: r.get::<_, i64>(4)? != 0,
+                        important: r.get::<_, i64>(5)? != 0,
+                        category: r.get(6)?,
+                        from_addr: r.get(7)?,
+                        own_thread: r.get::<_, i64>(8)? != 0,
+                        html: String::new(),
+                    },
+                    stored,
+                    codec,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (mut cand, stored, codec) = row?;
+                match decode_body(stored.as_ref(), &codec) {
+                    Ok(Some(html)) => {
+                        cand.html = html;
+                        out.push(cand);
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("prefetch: undecodable body: {e:#}"),
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Per (account, lowercased sender): mail received since `since_ms`
+    /// (outside sent and drafts) and how much of it was read
+    pub fn sender_reads(&self, since_ms: i64) -> Result<HashMap<(String, String), SenderReads>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT account_id, lower(from_addr), COUNT(*), SUM(seen) FROM messages
+                 WHERE date >= ? AND folder NOT IN ('sent', 'drafts')
+                 GROUP BY 1, 2",
+            )?;
+            let rows = stmt.query_map([since_ms], |r| {
+                Ok(((r.get(0)?, r.get(1)?), SenderReads { received: r.get::<_, i64>(2)? as u32, seen: r.get::<_, i64>(3)? as u32 }))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

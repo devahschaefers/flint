@@ -107,6 +107,16 @@ impl Store {
         self.db.query_thread(&thread.account_id, &thread.thread_key)
     }
 
+    /// Recent inbox mail with HTML bodies, newest first, for image prefetch
+    pub fn prefetch_candidates(&self, since_ms: i64, limit: usize) -> Result<Vec<PrefetchCandidate>> {
+        self.db.prefetch_candidates(since_ms, limit)
+    }
+
+    /// How each sender's mail has been read since `since_ms`
+    pub fn sender_reads(&self, since_ms: i64) -> Result<std::collections::HashMap<(String, String), SenderReads>> {
+        self.db.sender_reads(since_ms)
+    }
+
     /// Full-text search, best match first, one row per conversation
     pub fn search_threads(&self, query: &str, account_id: Option<&str>, limit: usize) -> Result<Vec<SearchResult>> {
         self.db.search_threads(query, account_id, limit)

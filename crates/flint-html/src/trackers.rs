@@ -87,6 +87,39 @@ pub fn tracking_images(html: &str) -> HashSet<String> {
     out
 }
 
+/// The remote `<img>` URLs a message shows (tracking pixels left out), as a
+/// render requests them: absolute, normalized, scheme-relative ones as https.
+/// In source order, without repeats. Images only a stylesheet names
+/// (backgrounds) aren't found here; a render asks for those itself.
+pub fn shown_images(html: &str) -> Vec<String> {
+    let trackers = tracking_images(html);
+    let lower = html.to_ascii_lowercase();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<img") {
+        let start = at + i;
+        let end = lower[start..].find('>').map(|e| start + e).unwrap_or(lower.len());
+        let tag = &html[start..end];
+        at = end.max(start + 4);
+        let Some(src) = attr(tag, "src") else { continue };
+        if trackers.contains(&src) {
+            continue;
+        }
+        let src = src.trim();
+        let absolute = if let Some(rest) = src.strip_prefix("//") { format!("https://{rest}") } else { src.to_string() };
+        let Ok(url) = url::Url::parse(&absolute) else { continue };
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+        let url = url.to_string();
+        if seen.insert(url.clone()) {
+            out.push(url);
+        }
+    }
+    out
+}
+
 /// Whether a URL is an open-tracking endpoint by its host or path
 pub fn is_tracking_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
@@ -141,6 +174,24 @@ fn px(value: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_images_are_normalized_without_pixels_or_repeats() {
+        let html = r#"
+            <img src="https://a.example/hero.png" width="600">
+            <img src="//cdn.example/logo.png">
+            <img src="https://a.example/hero.png">
+            <img src="https://a.example/p.gif" width="1" height="1">
+            <img src="https://t.example/track/open?id=1">
+            <img src="cid:part1">
+            <img src="data:image/png;base64,AAAA">
+            <img src="https://a.example/a b.png?x=1&amp;y=2">
+        "#;
+        assert_eq!(
+            shown_images(html),
+            vec!["https://a.example/hero.png", "https://cdn.example/logo.png", "https://a.example/a%20b.png?x=1&y=2"]
+        );
+    }
 
     #[test]
     fn finds_pixels_by_size_hiding_and_url() {

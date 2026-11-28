@@ -391,3 +391,30 @@ pub struct SyncStatus {
     pub message_count: i64,
     pub backfill_done: bool,
 }
+
+// ---------- image prefetch ----------
+
+/// A recent inbox message with an HTML body, and what predicts whether the
+/// reader will open it
+#[derive(Debug, Clone)]
+pub struct PrefetchCandidate {
+    pub account_id: String,
+    pub thread_key: String,
+    pub date_ms: i64,
+    pub seen: bool,
+    pub flagged: bool,
+    pub important: bool,
+    pub category: String,
+    /// Lowercased
+    pub from_addr: String,
+    /// The reader wrote a message in this conversation
+    pub own_thread: bool,
+    pub html: String,
+}
+
+/// How a sender's mail has been read: messages received, of them seen
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SenderReads {
+    pub received: u32,
+    pub seen: u32,
+}

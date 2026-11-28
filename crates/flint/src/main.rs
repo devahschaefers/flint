@@ -6,6 +6,7 @@ mod assets;
 mod dev;
 mod http;
 mod images;
+mod prefetch;
 mod single;
 mod theme;
 mod util;
@@ -38,6 +39,8 @@ fn main() {
     let engine = Engine::start(store, move || {
         let _ = tx.unbounded_send(());
     });
+    images::init();
+    prefetch::start(engine.clone());
 
     gpui_kit::application()
         .with_assets(assets::Assets)

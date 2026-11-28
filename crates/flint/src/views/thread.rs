@@ -55,11 +55,21 @@ impl Drop for ThreadState {
     }
 }
 
-fn message_key(m: &WireMessage) -> String {
+pub fn message_key(m: &WireMessage) -> String {
     m.message_id_hdr.clone().or_else(|| m.gmail_id.clone()).unwrap_or_default()
 }
 
 impl ThreadState {
+    /// Take over a conversation laid out ahead: shown at once, then
+    /// refreshed by the usual load
+    pub fn adopt(&mut self, w: crate::views::mailview::WarmThread) {
+        if !w.messages.is_empty() {
+            self.messages = w.messages;
+            self.loaded = true;
+        }
+        self.html.extend(w.html);
+    }
+
     pub fn new(thread_ref: ThreadRef, app: &FlintApp, window: &mut Window, cx: &mut Context<FlintApp>) -> Self {
         let reply = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply…").auto_grow(4, 18));
         // Text left behind the last time this conversation was open
@@ -128,8 +138,14 @@ impl FlintApp {
         }
     }
 
+    /// A body on screen, or one laid out ahead from the list
     pub fn html_body_mut(&mut self, key: &str) -> Option<&mut HtmlBody> {
-        self.thread_mut()?.html.get_mut(key)
+        if let PageState::Thread(t) = &mut self.page {
+            if t.html.contains_key(key) {
+                return t.html.get_mut(key);
+            }
+        }
+        self.warm.iter_mut().rev().find_map(|w| w.html.get_mut(key))
     }
 
     pub fn html_bodies(&self) -> impl Iterator<Item = &HtmlBody> {

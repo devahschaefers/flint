@@ -19,21 +19,36 @@
 use crate::app::*;
 use crate::theme::*;
 use crate::zoom::px;
+use flint_core::{ThreadRef, WireMessage};
 use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
 use flint_html::{Appearance, HtmlWorker, RenderOptions, PAPER_GROUND};
 use gpui_kit::base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 static NEXT_DOC: AtomicU64 = AtomicU64::new(1);
 
+/// How long the pointer rests on a list row before its conversation is laid
+/// out ahead (instant.page's figure: by then about half of hovers click)
+const WARM_AFTER: std::time::Duration = std::time::Duration::from_millis(65);
+/// Conversations kept laid out ahead
+const WARM_THREADS: usize = 4;
+
+/// A conversation laid out ahead of being opened
+pub struct WarmThread {
+    pub thread_ref: ThreadRef,
+    pub messages: Vec<WireMessage>,
+    pub html: HashMap<String, HtmlBody>,
+}
+
 /// What a body was (or is being) rendered at
 #[derive(Clone, Copy, PartialEq)]
-struct Target {
+pub struct Target {
     width: f32,
     scale: f32,
     allow_images: bool,
@@ -224,6 +239,14 @@ impl FlintApp {
                 .update(cx, |this, cx| {
                     let Some(body) = this.html_body_mut(&key) else { return false };
                     body.stale = true;
+                    // Off screen (warmed from the list): nothing will draw it,
+                    // so render it again now, ready for when it opens
+                    let target = body.shown.or(body.in_flight);
+                    if this.is_warm(&key) {
+                        if let Some(target) = target {
+                            this.ensure_html(&key, target, cx);
+                        }
+                    }
                     cx.notify();
                     true
                 })
@@ -234,13 +257,98 @@ impl FlintApp {
         }
     }
 
+    /// The target a body in the thread view would render at now
+    fn target_now(&self, allow_images: bool, window: &Window) -> Target {
+        let width = self.body_width(window);
+        let zoom = crate::zoom::zoom();
+        Target { width: f32::from(width) / zoom, scale: window.scale_factor() * zoom, allow_images }
+    }
+
+    /// The pointer rests on a conversation in a list (or left it). After
+    /// [`WARM_AFTER`] still there, it is laid out ahead: messages loaded, the
+    /// bodies the thread view will show expanded rendered at its width, their
+    /// images fetched. Opening it then shows a finished picture.
+    pub fn hover_thread(&mut self, r: &ThreadRef, hovered: bool, window: &Window, cx: &mut Context<Self>) {
+        if !hovered {
+            if self.warm_hover.as_ref().is_some_and(|(h, _)| h == r) {
+                self.warm_hover = None;
+            }
+            return;
+        }
+        self.warm_seq += 1;
+        let seq = self.warm_seq;
+        self.warm_hover = Some((r.clone(), seq));
+        let target = self.target_now(true, window);
+        let r = r.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WARM_AFTER).await;
+            this.update(cx, |this, cx| {
+                if this.warm_hover.as_ref().is_some_and(|(_, s)| *s == seq) {
+                    this.warm_thread(r, target, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn warm_thread(&mut self, r: ThreadRef, target: Target, cx: &mut Context<Self>) {
+        if matches!(&self.page, PageState::Thread(t) if t.thread_ref == r) {
+            return;
+        }
+        if let Some(i) = self.warm.iter().position(|w| w.thread_ref == r) {
+            let w = self.warm.remove(i);
+            self.warm.push(w);
+            return;
+        }
+        self.warm.push(WarmThread { thread_ref: r.clone(), messages: Vec::new(), html: HashMap::new() });
+        while self.warm.len() > WARM_THREADS {
+            let old = self.warm.remove(0);
+            release(&self.html, old.html.values().map(|b| b.doc_id));
+        }
+        self.bg(
+            cx,
+            move |engine| engine.store().thread_messages(&r).map(|m| (r, m)),
+            move |this, result, cx| {
+                let Ok((r, mut messages)) = result else { return };
+                messages.sort_by_key(|m| m.date_ms);
+                let Some(w) = this.warm.iter_mut().find(|w| w.thread_ref == r) else { return };
+                // What the thread view shows expanded: the last two
+                let n = messages.len();
+                let mut keys = Vec::new();
+                for m in messages.iter().skip(n.saturating_sub(2)) {
+                    if let Some(html) = &m.body_html {
+                        let key = crate::views::thread::message_key(m);
+                        w.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html));
+                        keys.push(key);
+                    }
+                }
+                w.messages = messages;
+                for key in keys {
+                    this.ensure_html(&key, target, cx);
+                }
+            },
+        );
+    }
+
+    /// A conversation laid out ahead, if there is one (the thread view adopts it)
+    pub fn take_warm(&mut self, r: &ThreadRef) -> Option<WarmThread> {
+        let i = self.warm.iter().position(|w| &w.thread_ref == r)?;
+        Some(self.warm.remove(i))
+    }
+
+    fn is_warm(&self, key: &str) -> bool {
+        let on_screen = matches!(&self.page, PageState::Thread(t) if t.html.contains_key(key));
+        !on_screen && self.warm.iter().any(|w| w.html.contains_key(key))
+    }
+
     /// The rendered body, or None while its first render is in flight (the
     /// caller shows the plain text meanwhile). `order` places it among the
     /// thread's messages for a selection that runs across them.
     pub fn html_body(&mut self, key: &str, order: u64, allow_images: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let width = self.body_width(window);
         let zoom = crate::zoom::zoom();
-        let target = Target { width: f32::from(width) / zoom, scale: window.scale_factor() * zoom, allow_images };
+        let target = self.target_now(allow_images, window);
         self.ensure_html(key, target, cx);
 
         let worker = self.html.clone();

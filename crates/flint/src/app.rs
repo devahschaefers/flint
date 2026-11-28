@@ -247,6 +247,11 @@ pub struct FlintApp {
     toast_seq: u64,
     pub context_menu: Option<ContextMenu>,
     pub hovered_row: Option<(&'static str, usize)>,
+    /// Conversations laid out ahead from the list, oldest first
+    pub warm: Vec<crate::views::mailview::WarmThread>,
+    /// The row the pointer rests on, and which rest it is
+    pub warm_hover: Option<(ThreadRef, u64)>,
+    pub warm_seq: u64,
     zoom_save: Option<Task<()>>,
 
     pub page: PageState,
@@ -274,6 +279,7 @@ impl FlintApp {
             let mut changes = changes;
             while changes.next().await.is_some() {
                 while changes.try_recv().is_ok() {}
+                crate::prefetch::poke();
                 if this.update(cx, |this, cx| this.on_mail_changed(cx)).is_err() {
                     break;
                 }
@@ -305,6 +311,9 @@ impl FlintApp {
             toast_seq: 0,
             context_menu: None,
             hovered_row: None,
+            warm: Vec::new(),
+            warm_hover: None,
+            warm_seq: 0,
             zoom_save: None,
             page: PageState::List(ListPage::new()),
             search: None,
@@ -608,6 +617,10 @@ impl FlintApp {
                 self.saved_list = Some((self.view.clone(), list, self.scroll.clone()));
             }
         }
+        let warm = match &view {
+            Screen::Thread(r) => self.take_warm(r),
+            _ => None,
+        };
         let restored = if Self::remembers(&view) {
             self.saved_list.take().filter(|(screen, _, _)| screen == &view)
         } else {
@@ -618,6 +631,9 @@ impl FlintApp {
             Screen::Settings => PageState::Settings(SettingsState::new(self, window, cx)),
             _ => PageState::List(ListPage::new()),
         };
+        if let (PageState::Thread(t), Some(w)) = (&mut self.page, warm) {
+            t.adopt(w);
+        }
         self.view = view;
         self.scroll = ScrollHandle::new();
         if let Some((_, list, scroll)) = restored {
