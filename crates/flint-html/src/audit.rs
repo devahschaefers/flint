@@ -172,7 +172,7 @@ fn shown(doc: &BaseDocument, el: &Node) -> bool {
 }
 
 /// Whether an element's box is rendered and visible (any size of text)
-fn box_shown(doc: &BaseDocument, el: &Node) -> bool {
+pub(crate) fn box_shown(doc: &BaseDocument, el: &Node) -> bool {
     let Some(style) = el.primary_styles() else { return false };
     if style.clone_visibility() != style::computed_values::visibility::T::Visible {
         return false;

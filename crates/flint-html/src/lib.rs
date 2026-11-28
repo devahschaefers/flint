@@ -14,6 +14,7 @@ pub mod audit;
 mod boxes;
 mod fonts;
 pub mod quirks;
+pub mod select;
 pub mod trackers;
 
 use anyhow::Result;
@@ -111,6 +112,8 @@ pub struct Painted {
     pub trackers: usize,
     /// Shown as designed: put [`PAPER_GROUND`] behind it, not the app's ground
     pub paper: bool,
+    /// Every line of visible text (CSS px), for telling text from blank space
+    pub lines: Vec<select::Rect>,
 }
 
 /// Base URL of every message. Mail has no address of its own, and Blitz
@@ -447,7 +450,8 @@ impl MailDocument {
             pw,
             ph,
         );
-        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), trackers: self.trackers(), paper: self.paper }
+        let lines = self.text_lines();
+        Painted { rgba, pixel_width: pw, pixel_height: ph, height, content_width, blocked: self.blocked(), trackers: self.trackers(), paper: self.paper, lines }
     }
 
     /// Shown as designed, on [`PAPER_GROUND`]
@@ -609,7 +613,31 @@ pub struct HtmlWorker {
 enum Job {
     Render { id: u64, html: String, opts: RenderOptions, reply: std::sync::mpsc::Sender<Result<Painted>> },
     LinkAt { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<String>> },
+    Hover { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<select::Hover>> },
+    Select { id: u64, from: select::Edge, to: select::Edge, reply: std::sync::mpsc::Sender<Option<select::Selected>> },
+    SelectUnit { id: u64, x: f32, y: f32, unit: select::Unit, reply: std::sync::mpsc::Sender<Option<select::Selected>> },
     Drop { id: u64 },
+}
+
+impl Job {
+    /// Pointer jobs a newer one for the same document makes pointless: a
+    /// drag or a hover sends one per mouse move
+    fn superseded_by(&self, next: &Job) -> bool {
+        match (self, next) {
+            (Job::Hover { id, .. }, Job::Hover { id: next, .. }) => id == next,
+            (Job::Select { id, .. }, Job::Select { id: next, .. }) => id == next,
+            _ => false,
+        }
+    }
+
+    /// Answer a superseded pointer job with nothing
+    fn skip(self) {
+        match self {
+            Job::Hover { reply, .. } => drop(reply.send(None)),
+            Job::Select { reply, .. } => drop(reply.send(None)),
+            _ => {}
+        }
+    }
 }
 
 fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
@@ -627,7 +655,18 @@ impl HtmlWorker {
             .name("mail-html".into())
             .spawn(move || {
                 let mut docs: std::collections::HashMap<u64, MailDocument> = std::collections::HashMap::new();
-                for job in rx {
+                let mut next: Option<Job> = None;
+                loop {
+                    let Some(mut job) = next.take().or_else(|| rx.recv().ok()) else { break };
+                    // Only the latest of a burst of pointer jobs is worth answering
+                    while let Ok(newer) = rx.try_recv() {
+                        if job.superseded_by(&newer) {
+                            std::mem::replace(&mut job, newer).skip();
+                        } else {
+                            next = Some(newer);
+                            break;
+                        }
+                    }
                     match job {
                         Job::Render { id, html, opts, reply } => {
                             docs.remove(&id);
@@ -648,6 +687,18 @@ impl HtmlWorker {
                         Job::LinkAt { id, x, y, reply } => {
                             let hit = catch_unwind(AssertUnwindSafe(|| docs.get(&id).and_then(|d| d.link_at(x, y))));
                             let _ = reply.send(hit.ok().flatten());
+                        }
+                        Job::Hover { id, x, y, reply } => {
+                            let hover = catch_unwind(AssertUnwindSafe(|| docs.get(&id).map(|d| d.hover(x, y))));
+                            let _ = reply.send(hover.ok().flatten());
+                        }
+                        Job::Select { id, from, to, reply } => {
+                            let selected = catch_unwind(AssertUnwindSafe(|| docs.get_mut(&id).map(|d| d.select(from, to))));
+                            let _ = reply.send(selected.ok().flatten());
+                        }
+                        Job::SelectUnit { id, x, y, unit, reply } => {
+                            let selected = catch_unwind(AssertUnwindSafe(|| docs.get_mut(&id).map(|d| d.select_unit(x, y, unit))));
+                            let _ = reply.send(selected.ok().flatten());
                         }
                         Job::Drop { id } => {
                             docs.remove(&id);
@@ -670,6 +721,29 @@ impl HtmlWorker {
     pub fn link_at(&self, id: u64, x: f32, y: f32) -> Option<String> {
         let (reply, rx) = std::sync::mpsc::channel();
         self.tx.send(Job::LinkAt { id, x, y, reply }).ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    /// The link and text under a point (CSS pixels); blocks. `None` when a
+    /// newer hover for the same document replaced it, or it's gone.
+    pub fn hover(&self, id: u64, x: f32, y: f32) -> Option<select::Hover> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx.send(Job::Hover { id, x, y, reply }).ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    /// Select between two edges; blocks. `None` when a newer selection for
+    /// the same document replaced it, or it's gone.
+    pub fn select(&self, id: u64, from: select::Edge, to: select::Edge) -> Option<select::Selected> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx.send(Job::Select { id, from, to, reply }).ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    /// Select the word or paragraph at a point; blocks
+    pub fn select_unit(&self, id: u64, x: f32, y: f32, unit: select::Unit) -> Option<select::Selected> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx.send(Job::SelectUnit { id, x, y, unit, reply }).ok()?;
         rx.recv().ok().flatten()
     }
 
