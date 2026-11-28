@@ -9,7 +9,8 @@
 //! - added: keys first seen by a delta scan (`announced = 0`) that the store
 //!   doesn't hold yet. Keys from the initial scan are backfill's to fetch.
 //! - deleted: synced rows whose key has no copy left on the server.
-//! - label changes: rows whose folder/flags differ from what the copies say,
+//! - label changes: rows whose folder/flags differ from what the copies say
+//!   (IMPORTANT is carried over from the row: it comes from the content),
 //!   except messages with an outbox action still owed to the server (the
 //!   server hasn't caught up with the user yet; reporting would undo it).
 
@@ -52,7 +53,11 @@ pub fn compute(copies: &[ImapCopyRole], stored: &[(String, LabelState)], held: &
                 let next = labels_to_state(l);
                 // `important` has no IMAP counterpart: keep whatever the row says
                 if (next.folder, next.seen, next.flagged) != (state.folder, state.seen, state.flagged) {
-                    entry.label_changes.push((key.clone(), l.clone()));
+                    let mut l = l.clone();
+                    if state.important {
+                        l.push("IMPORTANT".into());
+                    }
+                    entry.label_changes.push((key.clone(), l));
                 }
             }
             Some(_) => {}
@@ -103,6 +108,16 @@ mod tests {
             vec![("moved".to_string(), vec![]), ("read-elsewhere".to_string(), vec!["INBOX".to_string(), "STARRED".to_string()])]
         );
         assert_eq!(d.now_announced, vec!["fetched"]);
+    }
+
+    #[test]
+    fn label_changes_keep_a_row_important() {
+        let copies = vec![copy("a", "archive", SEEN, true)];
+        let stored = vec![("a".to_string(), LabelState { important: true, ..st(Folder::Inbox, true, false) })];
+        let held: HashSet<String> = ["a".to_string()].into();
+        let d = compute(&copies, &stored, &held, &HashSet::new());
+        assert_eq!(d.entry.label_changes, vec![("a".to_string(), vec!["IMPORTANT".to_string()])]);
+        assert!(labels_to_state(&d.entry.label_changes[0].1).important);
     }
 
     #[test]

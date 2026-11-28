@@ -98,7 +98,10 @@ fn login_error(label: &str, host: &str, e: GmailError) -> anyhow::Error {
         401 => anyhow!(
             "{label} didn't accept that password. Use an app-specific password (account.apple.com → Sign-In and Security → App-Specific Passwords), not your Apple Account password, and check that iCloud Mail is turned on."
         ),
-        0 => anyhow!("Couldn't reach {host}: {}", e.message),
+        0 => anyhow!(
+            "Couldn't reach {host}. Check your internet connection and try again. ({})",
+            e.message.trim_start_matches("IMAP connection failed: ")
+        ),
         _ => anyhow!("{label} refused the connection: {}", e.message),
     }
 }
@@ -622,5 +625,27 @@ impl SyncEngine {
             }
             me.delta_all().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod imap_account_tests {
+    use super::*;
+
+    #[test]
+    fn login_failures_read_as_advice() {
+        let wrong = login_error("iCloud", "imap.mail.me.com", GmailError::new(401, "IMAP login refused: [AUTHENTICATIONFAILED]"));
+        assert!(wrong.to_string().starts_with("iCloud didn't accept that password. Use an app-specific password"));
+        let offline = login_error("iCloud", "imap.mail.me.com", GmailError::new(0, "IMAP connection failed: timed out"));
+        assert_eq!(offline.to_string(), "Couldn't reach imap.mail.me.com. Check your internet connection and try again. (timed out)");
+        let other = login_error("iCloud", "imap.mail.me.com", GmailError::new(503, "IMAP server said no: Server Unavailable. 15"));
+        assert!(other.to_string().contains("Server Unavailable"));
+    }
+
+    #[test]
+    fn default_names_from_addresses() {
+        assert_eq!(default_name("jane.doe@icloud.com"), "Jane Doe");
+        assert_eq!(default_name("sam_smith-jr@me.com"), "Sam Smith Jr");
+        assert_eq!(default_name("x@me.com"), "X");
     }
 }

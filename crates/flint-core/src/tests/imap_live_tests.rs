@@ -150,7 +150,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let err = engine
         .add_imap_account(NewImapAccount { email: me.clone(), password: PASSWORD.into(), name: None, config: Some(dead) })
         .unwrap_err();
-    assert!(format!("{err:#}").contains("Couldn't reach"), "{err:#}");
+    assert!(format!("{err:#}").starts_with("Couldn't reach 127.0.0.1."), "{err:#}");
     assert!(t.db().list_accounts().unwrap().is_empty());
 
     // ---- add + backfill ----

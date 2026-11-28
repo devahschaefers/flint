@@ -106,7 +106,7 @@ impl FlintApp {
                             .text_size(px(13.))
                             .line_height(px(21.))
                             .text_color(c(LABEL))
-                            .child("Connect your Gmail to start syncing mail into Flint."),
+                            .child("Connect Gmail or iCloud to start syncing mail into Flint."),
                     )
                     .child(div().mt(px(12.)).child(primary_button(
                         "add-account",

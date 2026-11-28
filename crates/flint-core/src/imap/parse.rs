@@ -12,7 +12,9 @@
 //!   Gmail's attachments are.
 //! - Category: there are no Gmail categories, so it comes from headers:
 //!   a calendar part → invites; List-Unsubscribe / List-Id / Precedence
-//!   bulk|list|junk / Auto-Submitted → notifications; else people.
+//!   bulk|list|junk / Auto-Submitted → notifications; else people. With no
+//!   IMPORTANT label either, mail from people counts as important (the smart
+//!   inbox's main list), everything else waits in its bundle.
 
 use crate::db::{BodyState, ParsedMessage};
 use crate::storage::html_to_text::best_plain_text;
@@ -266,7 +268,9 @@ pub fn to_parsed(info: &HeaderInfo, bodies: Option<Bodies>, env: &Envelope) -> P
         seen: state.seen,
         flagged: state.flagged,
         category: category(info, cal).to_string(),
-        important: false,
+        // No priority classifier to read: mail from people (not lists, not
+        // invites) is what the smart inbox's main list should show
+        important: category(info, cal) == "people",
     }
 }
 
@@ -314,6 +318,7 @@ Sch=F6ne Gr=FC=DFe aus   Berlin.\r\n";
         assert_eq!(p.folder, Folder::Inbox);
         assert!(!p.seen);
         assert_eq!(p.category, "people");
+        assert!(p.important);
     }
 
     #[test]
@@ -333,6 +338,7 @@ Content-Type: multipart/mixed; boundary=OUT\r\n\r\n\
         assert_eq!(p.body_text.trim(), "The plain version of this newsletter.");
         assert_eq!(p.body_html.as_deref(), Some("<p><img src=\"cid:logo\">Hi</p>"));
         assert_eq!(p.category, "notifications");
+        assert!(!p.important);
     }
 
     #[test]
