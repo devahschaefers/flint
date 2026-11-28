@@ -4,7 +4,11 @@
 //! page-token checkpoint in two phases: metadata first (headers, labels,
 //! snippet: the list is browsable within moments), then bodies for every
 //! metadata-only row, newest first. Opening a thread fetches its missing
-//! bodies on the spot ([`SyncEngine::ensure_bodies`]). Steady-state sync
+//! bodies on the spot ([`SyncEngine::ensure_bodies`]), and the attachment metadata of any
+//! message stored before attachments were recorded (the rest of those are
+//! filled in the background, newest first: [`SyncEngine::start_attachment_fill`]).
+//! Attachment bytes are fetched only when asked for
+//! ([`SyncEngine::fetch_attachment`]). Steady-state sync
 //! applies history deltas anchored at the historyId captured when the
 //! account was added. Writes to Gmail live in the outbox.
 
@@ -14,7 +18,7 @@ use crate::google::gmail::{labels_to_state, GResult, GmailApi, GmailClient, Gmai
 use crate::google::oauth::{self, RefreshTokenAuth};
 use crate::imap::{normalize_app_password, ImapClient, ImapConfig};
 use crate::notify::Notifier;
-use crate::types::{SyncStatus, WireAccount};
+use crate::types::{Attachment, SyncStatus, WireAccount};
 use anyhow::{anyhow, Result};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use futures::{StreamExt, TryStreamExt};
@@ -27,6 +31,10 @@ pub const ACCOUNT_COLORS: [&str; 6] = ["#4E9BF5", "#E5684F", "#43B581", "#B57EDC
 const BACKFILL_CONCURRENCY: usize = 6;
 /// Metadata-only rows fetched in full per body-fill round
 const BODY_FILL_BATCH: usize = 50;
+/// Messages whose attachment parts are asked for per fill round
+const ATTACHMENT_FILL_BATCH: usize = 50;
+/// Between attachment fill rounds: background work, gentler than the body fill
+const ATTACHMENT_FILL_PAUSE: Duration = Duration::from_millis(500);
 const DELTA_INTERVAL: Duration = Duration::from_secs(60);
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
 const SCHEDULER_DELAY: Duration = Duration::from_millis(1500);
@@ -121,6 +129,7 @@ pub struct SyncEngine {
     pub(crate) apis: Mutex<HashMap<String, Arc<dyn GmailApi>>>,
     pub(crate) backfilling: Mutex<HashSet<String>>,
     pub(crate) body_filling: Mutex<HashSet<String>>,
+    pub(crate) attachment_filling: Mutex<HashSet<String>>,
     /// In-flight on-demand body fetches, keyed by account/thread
     pub(crate) thread_fetches: Mutex<HashMap<String, SharedFetch>>,
     delta_running: Mutex<HashSet<String>>,
@@ -149,6 +158,7 @@ impl SyncEngine {
             apis: Mutex::default(),
             backfilling: Mutex::default(),
             body_filling: Mutex::default(),
+            attachment_filling: Mutex::default(),
             thread_fetches: Mutex::default(),
             delta_running: Mutex::default(),
             open_browser: Arc::new(|url| Ok(open::that_detached(url)?)),
@@ -404,12 +414,20 @@ impl SyncEngine {
                     let (a, t, k) = (account_id.to_string(), thread_key.to_string(), key.clone());
                     let fut: BoxFuture<'static, Result<bool, Arc<anyhow::Error>>> = async move {
                         let res = async {
+                            let mut fetched = false;
                             let ids = me.db.list_missing_body_ids_in_thread(&a, &t)?;
-                            if ids.is_empty() {
-                                return Ok(false);
+                            if !ids.is_empty() {
+                                me.fetch_bodies(&a, &ids).await?;
+                                fetched = true;
                             }
-                            me.fetch_bodies(&a, &ids).await?;
-                            Ok(true)
+                            // Stored before attachments were recorded: ask now
+                            // rather than wait for the background fill
+                            let unknown = me.db.list_unknown_attachment_ids_in_thread(&a, &t)?;
+                            if !unknown.is_empty() {
+                                me.fetch_attachment_meta(&a, &unknown).await?;
+                                fetched = true;
+                            }
+                            Ok(fetched)
                         }
                         .await;
                         me.thread_fetches.lock().unwrap().remove(&k);
@@ -440,6 +458,100 @@ impl SyncEngine {
         self.db.upsert_messages(account_id, &full)?;
         self.notifier.mail_changed(false);
         Ok(())
+    }
+
+    /// Attachment metadata for stored mail that lacks it (synced before it was
+    /// recorded), newest first, without downloading bodies again. Runs until
+    /// none are left; resumed at start and after each delta if it stopped.
+    pub fn start_attachment_fill(self: &Arc<Self>, account_id: &str) {
+        if self.attachment_filling.lock().unwrap().contains(account_id) {
+            return;
+        }
+        match self.db.count_unknown_attachments(account_id) {
+            Ok(0) => return,
+            Ok(n) => log::info!("[sync] attachment metadata to fill for {account_id}: {n} messages"),
+            Err(e) => {
+                log::error!("[sync] unknown-attachment count failed: {e}");
+                return;
+            }
+        }
+        if !self.attachment_filling.lock().unwrap().insert(account_id.to_string()) {
+            return;
+        }
+        let me = self.clone();
+        let id = account_id.to_string();
+        self.handle.spawn(async move {
+            let _guard = SetGuard { set: &me.attachment_filling, key: id.clone() };
+            if let Err(e) = me.attachment_fill_loop(&id).await {
+                log::warn!("[sync] attachment fill stopped: {e:#}");
+            }
+        });
+    }
+
+    pub(crate) async fn attachment_fill_loop(&self, account_id: &str) -> Result<()> {
+        loop {
+            if self.db.get_account(account_id)?.is_none() {
+                return Ok(());
+            }
+            let ids = self.db.list_unknown_attachment_ids(account_id, ATTACHMENT_FILL_BATCH)?;
+            if ids.is_empty() {
+                log::info!("[sync] attachment fill complete for {account_id}");
+                return Ok(());
+            }
+            self.fetch_attachment_meta(account_id, &ids).await?;
+            tokio::time::sleep(ATTACHMENT_FILL_PAUSE).await;
+        }
+    }
+
+    /// Ask the server for these messages' parts and record them; a message
+    /// it no longer has counts as having none (a delta will remove it)
+    pub(crate) async fn fetch_attachment_meta(&self, account_id: &str, ids: &[String]) -> Result<()> {
+        let api = self.api(account_id)?;
+        let mut lists = api.list_attachments(ids).await?.into_iter();
+        let mut files = false;
+        for id in ids {
+            match lists.next().flatten() {
+                Some(list) => {
+                    files |= list.iter().any(|a| !a.inline);
+                    self.db.set_attachments(account_id, id, &list)?;
+                }
+                None => self.db.mark_attachments_none(account_id, id)?,
+            }
+        }
+        // Only a new paperclip changes what a list shows
+        if files {
+            self.notifier.mail_changed(false);
+        }
+        Ok(())
+    }
+
+    /// One attachment's bytes. Gmail attachment ids can go stale: on a 4xx
+    /// the message's parts are fetched again (ids stored afresh) and the
+    /// same part, found by its part id, is tried once more.
+    pub async fn fetch_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<Vec<u8>> {
+        let api = self.api(account_id)?;
+        let err = match api.get_attachment(gmail_id, att).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if matches!(e.status, 400 | 404 | 410) => e,
+            Err(e) => return Err(e.into()),
+        };
+        log::info!("[sync] attachment fetch failed ({}); refreshing its id", err.status);
+        let fresh = api
+            .list_attachments(&[gmail_id.to_string()])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| anyhow::Error::from(GmailError::new(404, "This message is no longer on the server.")))?;
+        self.db.set_attachments(account_id, gmail_id, &fresh)?;
+        let same = |a: &&Attachment| a.mime_type == att.mime_type;
+        let again = fresh
+            .iter()
+            .filter(same)
+            .find(|a| a.part_id == att.part_id)
+            .or_else(|| fresh.iter().filter(same).find(|a| !att.filename.is_empty() && a.filename == att.filename))
+            .ok_or_else(|| anyhow::Error::from(GmailError::new(404, "This attachment is no longer in the message.")))?;
+        Ok(api.get_attachment(gmail_id, again).await?)
     }
 
     pub async fn delta_all(&self) {
@@ -606,6 +718,12 @@ impl SyncEngine {
             loop {
                 tick.tick().await;
                 me.delta_all().await;
+                // A fill stopped by an error (offline) picks up again
+                for a in me.db.list_accounts().unwrap_or_default() {
+                    if a.backfill_done {
+                        me.start_attachment_fill(&a.id);
+                    }
+                }
             }
         });
         let me = self.clone();
@@ -616,6 +734,7 @@ impl SyncEngine {
                     for a in accounts {
                         if a.backfill_done {
                             me.start_body_fill(&a.id);
+                            me.start_attachment_fill(&a.id);
                         } else {
                             me.start_backfill(&a.id);
                         }

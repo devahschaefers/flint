@@ -5,7 +5,7 @@ use super::Db;
 use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, DEFAULT_CODEC};
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
-use crate::types::{Folder, LocalMessageInput, Mailbox, MessageState, PrefetchCandidate, SenderReads, WireMessage};
+use crate::types::{Attachment, Folder, LocalMessageInput, Mailbox, MessageState, PrefetchCandidate, SenderReads, WireMessage};
 use anyhow::Result;
 use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -53,6 +53,9 @@ pub struct ParsedMessage {
     pub flagged: bool,
     pub category: String,
     pub important: bool,
+    /// Its attachment parts; None when this fetch didn't look (Gmail's
+    /// metadata format), which leaves what is stored alone
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 /// Folder + flags derived from Gmail labels
@@ -237,13 +240,14 @@ fn unindex_row(c: &Connection, id: i64) -> Result<()> {
 }
 
 /// Every column a message read needs (db.ts reads `SELECT *`)
-pub(crate) const MSG_COLS: &str = "account_id, gmail_id, gmail_draft_id, thread_id, thread_key, message_id_hdr, \
+pub(crate) const MSG_COLS: &str = "id, account_id, gmail_id, gmail_draft_id, thread_id, thread_key, message_id_hdr, \
 in_reply_to, refs, from_name, from_addr, to_json, cc_json, reply_to_json, subject, date, snippet, \
 body_text, body_html, body_codec, folder, seen, flagged, answered, category, important, state, \
-send_after, send_error";
+send_after, send_error, att_count";
 
 /// A messages row as read (bodies still encoded)
 pub(crate) struct MessageRow {
+    id: i64,
     account_id: String,
     gmail_id: Option<String>,
     gmail_draft_id: Option<String>,
@@ -272,10 +276,12 @@ pub(crate) struct MessageRow {
     state: String,
     send_after: Option<i64>,
     send_error: Option<String>,
+    att_count: Option<i64>,
 }
 
 pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     Ok(MessageRow {
+        id: r.get("id")?,
         account_id: r.get("account_id")?,
         gmail_id: r.get("gmail_id")?,
         gmail_draft_id: r.get("gmail_draft_id")?,
@@ -304,6 +310,7 @@ pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow>
         state: r.get("state")?,
         send_after: r.get("send_after")?,
         send_error: r.get("send_error")?,
+        att_count: r.get("att_count")?,
     })
 }
 
@@ -365,6 +372,8 @@ impl MessageRow {
             state: parse_state(&self.state),
             send_after_ms: self.send_after,
             send_error: self.send_error,
+            attachments: Vec::new(),
+            attachments_known: self.att_count.is_some(),
         }
     }
 
@@ -394,7 +403,34 @@ fn query_messages(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> R
     Ok(rows)
 }
 
-fn strings(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<String>> {
+/// Rows as the UI sees them, attachments included
+fn into_wire_with_attachments(c: &Connection, rows: Vec<MessageRow>) -> Result<Vec<WireMessage>> {
+    let ids: Vec<i64> = rows.iter().filter(|r| r.att_count.is_some()).map(|r| r.id).collect();
+    let mut atts = super::attachments::attachments_of(c, &ids)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let id = r.id;
+            let mut w = r.into_wire();
+            w.attachments = atts.remove(&id).unwrap_or_default();
+            w
+        })
+        .collect())
+}
+
+/// A row's HTML body, decoded, when it has one stored
+pub(crate) fn decode_html_of(c: &Connection, id: i64) -> Result<Option<String>> {
+    let row: Option<(Option<StoredBody>, String, String)> = c
+        .prepare_cached("SELECT body_html, body_codec, body_state FROM messages WHERE id = ?")?
+        .query_row([id], |r| Ok((StoredBody::from_ref(r.get_ref(0)?), r.get(1)?, r.get(2)?)))
+        .optional()?;
+    match row {
+        Some((html, codec, state)) if state == "full" => decode_body(html.as_ref(), &codec),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn strings(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<String>> {
     let mut stmt = c.prepare_cached(sql)?;
     let rows = stmt.query_map(p, |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
     Ok(rows)
@@ -453,6 +489,9 @@ impl Db {
                     Err(e) if is_unique_violation(&e) => upsert_one(tx, account_id, r, None)?,
                     Err(e) => return Err(e.into()),
                 };
+                if let Some(list) = &r.attachments {
+                    super::attachments::write_attachments(tx, id, list)?;
+                }
                 let filled = before.as_ref().is_some_and(|(_, s)| s == "missing") && r.body_state == BodyState::Full;
                 if before.is_none() || filled {
                     index_row(tx, id)?;
@@ -721,13 +760,13 @@ impl Db {
             for account in accounts {
                 let mut seen = HashSet::new();
                 let mut stmt = c.prepare_cached(&format!(
-                    "SELECT id, {MSG_COLS} FROM messages WHERE account_id = ? ORDER BY date DESC LIMIT ?"
+                    "SELECT {MSG_COLS} FROM messages WHERE account_id = ? ORDER BY date DESC LIMIT ?"
                 ))?;
                 let latest = stmt
                     .query_map(params![account.id, per_account as i64], |r| Ok((r.get::<_, i64>("id")?, message_row(r)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut stmt = c.prepare_cached(&format!(
-                    "SELECT id, {MSG_COLS} FROM messages WHERE account_id = ? AND (flagged = 1 OR folder = 'drafts' OR state NOT IN ('synced'))"
+                    "SELECT {MSG_COLS} FROM messages WHERE account_id = ? AND (flagged = 1 OR folder = 'drafts' OR state NOT IN ('synced'))"
                 ))?;
                 let pinned = stmt
                     .query_map([&account.id], |r| Ok((r.get::<_, i64>("id")?, message_row(r)?)))?
@@ -744,20 +783,16 @@ impl Db {
 
     pub fn get_message_wire(&self, account_id: &str, gmail_id: &str) -> Result<Option<WireMessage>> {
         self.read(|c| {
-            Ok(query_messages(c, "WHERE account_id = ? AND gmail_id = ?", [account_id, gmail_id])?
-                .into_iter()
-                .next()
-                .map(MessageRow::into_wire))
+            let rows = query_messages(c, "WHERE account_id = ? AND gmail_id = ?", [account_id, gmail_id])?;
+            Ok(into_wire_with_attachments(c, rows)?.into_iter().next())
         })
     }
 
-    /// Every message in a conversation, oldest first
+    /// Every message in a conversation, oldest first, with its attachments
     pub fn query_thread(&self, account_id: &str, thread_key: &str) -> Result<Vec<WireMessage>> {
         self.read(|c| {
-            Ok(query_messages(c, "WHERE account_id = ? AND thread_key = ? ORDER BY date, id", [account_id, thread_key])?
-                .into_iter()
-                .map(MessageRow::into_wire)
-                .collect())
+            let rows = query_messages(c, "WHERE account_id = ? AND thread_key = ? ORDER BY date, id", [account_id, thread_key])?;
+            into_wire_with_attachments(c, rows)
         })
     }
 
@@ -846,12 +881,12 @@ impl Db {
                   account_id, thread_id, message_id_hdr, in_reply_to, refs,
                   from_name, from_addr, to_json, cc_json,
                   subject, date, snippet, body_text, body_html, body_codec, body_state,
-                  folder, seen, flagged, answered, category, important, state, send_after, send_error
+                  folder, seen, flagged, answered, category, important, state, send_after, send_error, att_count
                 ) VALUES (
                   @accountId, @threadId, @messageIdHdr, @inReplyTo, @refs,
                   @fromName, @fromAddr, @toJson, @ccJson,
                   @subject, @date, @snippet, @bodyText, @bodyHtml, @bodyCodec, 'full',
-                  @folder, 1, 0, 0, @category, 0, @state, @sendAfter, NULL
+                  @folder, 1, 0, 0, @category, 0, @state, @sendAfter, NULL, 0
                 )
                 ON CONFLICT(account_id, message_id_hdr) DO UPDATE SET
                   thread_id = COALESCE(messages.thread_id, excluded.thread_id),

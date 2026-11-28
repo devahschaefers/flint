@@ -10,6 +10,7 @@
 //! 'none' or zstd BLOBs, and `messages_fts` (contentless FTS5) is maintained
 //! by hand by every function that inserts, rewrites, or deletes a row.
 
+mod attachments;
 mod imap;
 mod messages;
 mod ops;
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS messages (
   send_error TEXT,
   body_codec TEXT NOT NULL DEFAULT 'none',
   body_state TEXT NOT NULL DEFAULT 'full',
+  att_count INTEGER,
   thread_key TEXT GENERATED ALWAYS AS (COALESCE(thread_id, message_id_hdr)) VIRTUAL,
   UNIQUE(account_id, gmail_id),
   UNIQUE(account_id, message_id_hdr)
@@ -94,6 +96,22 @@ CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, threa
 CREATE INDEX IF NOT EXISTS idx_messages_body_codec ON messages(body_codec);
 CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC)
   WHERE body_state = 'missing';
+CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
+  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS attachments (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  part_id TEXT NOT NULL,
+  filename TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  content_id TEXT,
+  disposition TEXT,
+  inline INTEGER NOT NULL DEFAULT 0,
+  fetch_id TEXT,
+  encoding TEXT,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
 ";
 
 const SCHEMA_OPS: &str = "
@@ -117,7 +135,7 @@ fn schema() -> String {
 }
 
 /// PRAGMA user_version this build writes
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Contentless-delete FTS5 tables need this SQLite or newer
 const MIN_SQLITE: [u32; 3] = [3, 43, 0];
@@ -251,12 +269,29 @@ fn migrate_v4(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn run_migration(v: i64, c: &Connection) -> Result<()> {
+/// v5: attachment metadata. `att_count` on each message (NULL: not known
+/// yet, else how many of its attachments are offered as files) and the
+/// `attachments` table (from the schema block). Adding a nullable column
+/// rewrites nothing, so this is instant however big the store is; mail synced
+/// before it is filled in the background (`SyncEngine::start_attachment_fill`).
+fn migrate_v5(c: &Connection) -> Result<()> {
+    if !has_table(c, "messages")? {
+        return Ok(());
+    }
+    if !column_names(c, "messages")?.iter().any(|c| c == "att_count") {
+        c.execute_batch("ALTER TABLE messages ADD COLUMN att_count INTEGER")?;
+    }
+    Ok(())
+}
+
+/// Run one migration step; true when it rewrote rows (worth a VACUUM after)
+fn run_migration(v: i64, c: &Connection) -> Result<bool> {
     match v {
-        2 => migrate_v2(c),
-        3 => migrate_v3(c),
-        4 => migrate_v4(c),
-        _ => Ok(()),
+        2 => migrate_v2(c).map(|_| true),
+        3 => migrate_v3(c).map(|_| true),
+        4 => migrate_v4(c).map(|_| false),
+        5 => migrate_v5(c).map(|_| false),
+        _ => Ok(false),
     }
 }
 
@@ -326,10 +361,11 @@ impl Db {
         // v1 never set user_version, so "existing store" is judged by its tables
         let upgrading = current < SCHEMA_VERSION && has_table(&c, "messages")?;
         let started = Instant::now();
+        let mut rewrote = false;
         {
             let tx = c.transaction()?;
             for v in current + 1..=SCHEMA_VERSION {
-                run_migration(v, &tx)?;
+                rewrote |= run_migration(v, &tx)?;
             }
             tx.execute_batch(&schema())?;
             // Never lower the marker: a newer build's store must not look old
@@ -344,7 +380,9 @@ impl Db {
                 started.elapsed().as_millis()
             );
         }
-        maybe_vacuum(&c, upgrading)?;
+        // Only a migration that rewrote rows leaves free pages worth a VACUUM
+        // (a whole-file rewrite: seconds on a large store)
+        maybe_vacuum(&c, upgrading && rewrote)?;
         Ok(Db {
             path: path.to_path_buf(),
             writer: Mutex::new(c),

@@ -4,7 +4,7 @@
 //! Two handles make up the public surface the GPUI app uses:
 //!
 //! - [`Store`]: the SQLite mail store
-//!   (`~/Library/Application Support/flint/mail.db`, `user_version` 4).
+//!   (`~/Library/Application Support/flint/mail.db`, `user_version` 5).
 //!   Every read the UI makes goes through it. Reads use their own WAL read
 //!   connections, so they never wait on sync writes. Safe to call from any
 //!   thread; calls block, so the UI runs them on a background executor.
@@ -19,6 +19,7 @@
 //! edge, 800 ms), user-initiated writes fire immediately. The UI re-runs
 //! whatever queries it has on screen when it fires.
 
+pub mod attachments;
 pub mod clock;
 pub mod db;
 pub mod google;
@@ -156,6 +157,8 @@ impl Store {
 
 struct EngineInner {
     store: Arc<Store>,
+    /// Downloaded attachments (see `attachments::default_cache_dir`)
+    attachment_dir: PathBuf,
     runtime: Option<tokio::runtime::Runtime>,
     sync: Arc<SyncEngine>,
     outbox: Arc<Outbox>,
@@ -218,7 +221,24 @@ impl Engine {
         let s = sync.clone();
         let outbox = Arc::new(Outbox::new(db.clone(), Arc::new(move |id| s.api(id)), notifier, Some(handle)));
         let compactor = Compactor::new(CompactorOptions::for_db(db));
-        Engine { inner: Arc::new(EngineInner { store, runtime: Some(runtime), sync, outbox, compactor }) }
+        Engine {
+            inner: Arc::new(EngineInner {
+                store,
+                attachment_dir: attachments::default_cache_dir(),
+                runtime: Some(runtime),
+                sync,
+                outbox,
+                compactor,
+            }),
+        }
+    }
+
+    /// [`Engine::build`] with downloads kept in `dir` (tests)
+    #[cfg(test)]
+    pub(crate) fn build_with_attachment_dir(store: Arc<Store>, dir: PathBuf) -> Engine {
+        let mut engine = Engine::build(store, || {});
+        Arc::get_mut(&mut engine.inner).expect("sole owner").attachment_dir = dir;
+        engine
     }
 
     #[cfg(test)]
@@ -320,5 +340,39 @@ impl Engine {
 
     pub fn sync_status(&self) -> Result<Vec<SyncStatus>> {
         self.inner.sync.status()
+    }
+
+    // ---------- attachments ----------
+
+    /// Where an attachment's file is kept once downloaded
+    pub fn attachment_path(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> PathBuf {
+        attachments::cache_path(&self.inner.attachment_dir, account_id, gmail_id, att)
+    }
+
+    /// The downloaded file, if it has been downloaded (no network)
+    pub fn cached_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Option<PathBuf> {
+        Some(self.attachment_path(account_id, gmail_id, att)).filter(|p| p.is_file())
+    }
+
+    /// The attachment as a file on disk: the one downloaded before, else
+    /// fetched from the server now (blocks until it is written)
+    pub fn download_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<PathBuf> {
+        let path = self.attachment_path(account_id, gmail_id, att);
+        if path.is_file() {
+            return Ok(path);
+        }
+        let sync = self.inner.sync.clone();
+        let (a, g, at) = (account_id.to_string(), gmail_id.to_string(), att.clone());
+        let bytes = self.block_on(async move { sync.fetch_attachment(&a, &g, &at).await })?;
+        attachments::write_file(&path, &bytes)?;
+        log::info!("[attachments] downloaded {} bytes", bytes.len());
+        Ok(path)
+    }
+
+    /// A copy in `~/Downloads` under a free name (downloading it first if
+    /// needed); returns where it went
+    pub fn save_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<PathBuf> {
+        let src = self.download_attachment(account_id, gmail_id, att)?;
+        Ok(attachments::save_copy(&src, &attachments::downloads_dir(), &att.display_name())?)
     }
 }

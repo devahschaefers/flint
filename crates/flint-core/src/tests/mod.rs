@@ -83,6 +83,7 @@ pub fn rec(gmail_id: &str) -> ParsedMessage {
         flagged: false,
         category: "people".into(),
         important: false,
+        attachments: Some(vec![]),
     }
 }
 
@@ -146,6 +147,9 @@ pub struct Scripts {
     pub find_draft_id_for_message: Option<F<String, Option<String>>>,
     pub trash: Option<F<String, ()>>,
     pub untrash: Option<F<String, ()>>,
+    pub list_attachments: Option<F<Vec<String>, Vec<Option<Vec<Attachment>>>>>,
+    /// (message id, the attachment asked for)
+    pub get_attachment: Option<F<(String, Attachment), Vec<u8>>>,
 }
 
 /// Hand-rolled GmailApi double (helpers.ts fakeGmail): every method records
@@ -321,6 +325,22 @@ impl GmailApi for FakeGmail {
         match &self.scripts.lock().unwrap().untrash {
             Some(f) => f(id.into()),
             None => Ok(()),
+        }
+    }
+
+    async fn list_attachments(&self, ids: &[String]) -> GResult<Vec<Option<Vec<Attachment>>>> {
+        self.record("listAttachments", vec![json!(ids)]).await;
+        match &self.scripts.lock().unwrap().list_attachments {
+            Some(f) => f(ids.to_vec()),
+            None => Ok(ids.iter().map(|_| Some(vec![])).collect()),
+        }
+    }
+
+    async fn get_attachment(&self, id: &str, att: &Attachment) -> GResult<Vec<u8>> {
+        self.record("getAttachment", vec![json!(id), json!(att.part_id), opt(att.fetch_id.as_deref())]).await;
+        match &self.scripts.lock().unwrap().get_attachment {
+            Some(f) => f((id.into(), att.clone())),
+            None => Ok(Vec::new()),
         }
     }
 }

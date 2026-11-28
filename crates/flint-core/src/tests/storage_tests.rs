@@ -333,7 +333,7 @@ fn v2_to_v3_adds_columns_builds_the_index_and_vacuums() {
 
     let store = open_at(&path, ManualClock::new(T0));
     let db = &store.db;
-    assert_eq!(pragma(&path, "user_version"), 4);
+    assert_eq!(pragma(&path, "user_version"), 5);
     assert_eq!(pragma(&path, "freelist_count"), 0);
     let after = raw_rows(&path);
     assert_eq!(after.len(), 21);
@@ -570,7 +570,7 @@ fn v3_rerun_over_compressed_rows_keeps_the_index_whole() {
     Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 2").unwrap();
     let store = open_at(&path, ManualClock::new(T0));
     let db = &store.db;
-    assert_eq!(pragma(&path, "user_version"), 4);
+    assert_eq!(pragma(&path, "user_version"), 5);
     assert!(raw_rows(&path).iter().all(|r| r.codec == "zstd"));
     assert_eq!(db.count_indexed().unwrap(), 7);
     assert_eq!(db.search_messages("\"text 3\"", None, None).unwrap().len(), 1);

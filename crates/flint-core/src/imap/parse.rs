@@ -152,8 +152,17 @@ pub fn is_calendar(ctype: &str, subtype: &str, filename: Option<&str>) -> bool {
     full == "text/calendar" || full == "application/ics" || filename.is_some_and(|f| f.to_lowercase().ends_with(".ics"))
 }
 
+/// A part that is a file rather than a body: marked as an attachment, or
+/// named without being marked inline (as Gmail treats them)
 fn part_is_attachment(p: &MessagePart<'_>) -> bool {
-    p.content_disposition().is_some_and(|d| d.is_attachment())
+    let disposition = p.content_disposition().map(|d| d.ctype().to_lowercase());
+    is_file_part(disposition.as_deref(), p.attachment_name())
+}
+
+/// The rule [`part_is_attachment`] applies, from a part's disposition type and name
+pub fn is_file_part(disposition: Option<&str>, filename: Option<&str>) -> bool {
+    let named = filename.is_some_and(|f| !f.trim().is_empty());
+    disposition == Some("attachment") || (named && disposition != Some("inline"))
 }
 
 /// First non-attachment text/plain and text/html parts of the top-level message
@@ -197,6 +206,48 @@ pub fn decode_part(ctype: &str, charset: Option<&str>, encoding: &str, body: &[u
     let msg = MessageParser::new().parse(&bytes)?;
     let part = msg.root().parts().next()?;
     part.text().map(|t| t.into_owned())
+}
+
+/// Undo a part's Content-Transfer-Encoding (base64, quoted-printable; other
+/// encodings are the bytes as they are)
+pub fn decode_transfer(encoding: &str, body: &[u8]) -> Vec<u8> {
+    let enc = encoding.trim().to_lowercase();
+    if enc != "base64" && enc != "quoted-printable" {
+        return body.to_vec();
+    }
+    let mut bytes = format!("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: {enc}\r\n\r\n").into_bytes();
+    bytes.extend_from_slice(body);
+    match MessageParser::new().parse(&bytes) {
+        Some(msg) => msg.root().parts().next().map(|p| p.decoded().into_owned()).unwrap_or_default(),
+        None => body.to_vec(),
+    }
+}
+
+/// A file name from Content-Type and Content-Disposition parameters as
+/// BODYSTRUCTURE reports them (still RFC 2231 / RFC 2047 encoded)
+pub fn decode_filename(ctype: &str, ctype_params: &[(&str, &str)], disposition: Option<(&str, &[(&str, &str)])>) -> String {
+    let fmt = |params: &[(&str, &str)]| -> String {
+        params
+            .iter()
+            .map(|(k, v)| {
+                // Extended (RFC 2231) values are tokens; the rest are quoted
+                if k.ends_with('*') {
+                    format!(";\r\n {k}={v}")
+                } else {
+                    format!(";\r\n {k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+                }
+            })
+            .collect()
+    };
+    let mut raw = format!("Content-Type: {ctype}{}\r\n", fmt(ctype_params));
+    if let Some((ty, params)) = disposition {
+        raw.push_str(&format!("Content-Disposition: {ty}{}\r\n", fmt(params)));
+    }
+    raw.push_str("\r\n");
+    MessageParser::new()
+        .parse(raw.as_bytes())
+        .and_then(|m| m.root().parts().next().and_then(|p| p.attachment_name().map(|n| n.trim().to_string())))
+        .unwrap_or_default()
 }
 
 /// Gmail-length preview of a body: whitespace collapsed, ~200 characters
@@ -271,6 +322,7 @@ pub fn to_parsed(info: &HeaderInfo, bodies: Option<Bodies>, env: &Envelope) -> P
         // No priority classifier to read: mail from people (not lists, not
         // invites) is what the smart inbox's main list should show
         important: category(info, cal) == "people",
+        attachments: None,
     }
 }
 

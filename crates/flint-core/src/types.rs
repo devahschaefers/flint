@@ -182,6 +182,81 @@ pub struct WireMessage {
     pub state: MessageState,
     pub send_after_ms: Option<i64>,
     pub send_error: Option<String>,
+    /// Its attachments, inline images included (see [`Attachment::inline`]);
+    /// empty when it has none or they are not known yet
+    pub attachments: Vec<Attachment>,
+    /// Whether `attachments` is known (filled in the background for mail
+    /// synced before attachments were recorded)
+    pub attachments_known: bool,
+}
+
+impl WireMessage {
+    /// The attachments offered as files (inline images the body shows are not)
+    pub fn file_attachments(&self) -> impl Iterator<Item = &Attachment> {
+        self.attachments.iter().filter(|a| !a.inline)
+    }
+}
+
+/// A part of a message that is neither its text nor its HTML body: a file,
+/// or an image the HTML shows inline through a `cid:` reference. Only the
+/// description is stored; the bytes are fetched when asked for
+/// (`Engine::download_attachment`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Attachment {
+    /// Position among the message's attachments, in structure order
+    pub idx: i64,
+    /// Gmail's `partId` ("1", "0.2", or "" for a whole-message part), or the
+    /// IMAP body section ("2", "1.2")
+    pub part_id: String,
+    /// As the sender named it; may be empty (see [`Attachment::display_name`])
+    pub filename: String,
+    /// Lowercased, e.g. "application/pdf"
+    pub mime_type: String,
+    /// Bytes once decoded (for IMAP, estimated from the encoded size)
+    pub size: i64,
+    /// Content-ID, without angle brackets
+    pub content_id: Option<String>,
+    /// Content-Disposition type as sent: "inline", "attachment", or none
+    pub disposition: Option<String>,
+    /// Shown inside the body (an image the HTML references by `cid:`), so
+    /// not offered as a file
+    pub inline: bool,
+    /// Gmail's attachmentId. It can change between fetches, so a failed one
+    /// is refreshed from the message's parts (located by `part_id`).
+    pub fetch_id: Option<String>,
+    /// IMAP: the part's Content-Transfer-Encoding, to decode what is fetched
+    pub encoding: Option<String>,
+}
+
+impl Attachment {
+    /// The name to show and save under: the sender's, else one made from the type
+    pub fn display_name(&self) -> String {
+        let name = self.filename.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+        let (ty, sub) = self.mime_type.split_once('/').unwrap_or((self.mime_type.as_str(), ""));
+        let ext = match (ty, sub) {
+            ("message", "rfc822") => "eml",
+            ("text", "calendar") | ("application", "ics") => "ics",
+            ("text", "plain") => "txt",
+            ("text", "html") => "html",
+            ("image", "jpeg") => "jpg",
+            ("image", "svg+xml") => "svg",
+            ("application", "pdf") => "pdf",
+            ("image" | "audio" | "video", s) if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()) => s,
+            _ => "bin",
+        };
+        let stem = match ty {
+            "message" => "message",
+            "image" => "image",
+            "audio" => "audio",
+            "video" => "video",
+            _ if ext == "ics" => "invite",
+            _ => "attachment",
+        };
+        format!("{stem}.{ext}")
+    }
 }
 
 // ---------- thread lists ----------
@@ -264,6 +339,8 @@ pub struct WireThread {
     pub latest: ThreadLatest,
     /// Newest sender who is not one of the user's own addresses
     pub counterpart: Option<Mailbox>,
+    /// Some message in it has an attachment offered as a file
+    pub has_attachments: bool,
 }
 
 impl WireThread {

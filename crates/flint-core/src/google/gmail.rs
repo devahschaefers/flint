@@ -11,7 +11,9 @@
 use crate::db::{BodyState, LabelState, ParsedMessage};
 use crate::google::oauth::TokenSource;
 use crate::storage::html_to_text::best_plain_text;
-use crate::types::{Folder, Mailbox};
+use crate::attachments::{guess_inline, mark_inline};
+use crate::imap::parse::is_file_part;
+use crate::types::{Attachment, Folder, Mailbox};
 use async_trait::async_trait;
 use base64::Engine as _;
 use regex::Regex;
@@ -119,6 +121,14 @@ pub trait GmailApi: Send + Sync {
     async fn find_draft_id_for_message(&self, message_id: &str) -> GResult<Option<String>>;
     async fn trash(&self, id: &str) -> GResult<()>;
     async fn untrash(&self, id: &str) -> GResult<()>;
+    /// Attachment parts of these messages, without their bodies (Gmail: the
+    /// part structure only; IMAP: BODYSTRUCTURE), in input order; None for a
+    /// message that no longer exists. Which parts are inline is the parser's
+    /// guess here (no HTML); the store settles it against the stored body.
+    async fn list_attachments(&self, ids: &[String]) -> GResult<Vec<Option<Vec<Attachment>>>>;
+    /// One attachment's bytes, decoded. A stale Gmail attachment id fails
+    /// with a 4xx; callers refresh it with `list_attachments` and retry.
+    async fn get_attachment(&self, id: &str, att: &Attachment) -> GResult<Vec<u8>>;
     /// A hint that these messages are about to be fetched one by one
     /// (metadata, or in full), so a backend that can batch may fetch them
     /// together now. Best effort: failures are left to the single fetches.
@@ -500,6 +510,58 @@ impl GmailApi for GmailClient {
         let _: IgnoredAny = self.call("messages.untrash", |h| h.post(&url)).await?;
         Ok(())
     }
+
+    async fn list_attachments(&self, ids: &[String]) -> GResult<Vec<Option<Vec<Attachment>>>> {
+        use futures::{StreamExt, TryStreamExt};
+        let fields = attachment_fields(PART_DEPTH);
+        // Collected first: a lazy map would put its closure in the future's type
+        let futs: Vec<_> = ids.iter().map(|id| self.attachment_parts(id, &fields)).collect();
+        futures::stream::iter(futs).buffered(LIST_ATTACHMENTS_CONCURRENCY).try_collect().await
+    }
+
+    async fn get_attachment(&self, id: &str, att: &Attachment) -> GResult<Vec<u8>> {
+        if let Some(fetch_id) = att.fetch_id.as_deref().filter(|f| !f.is_empty()) {
+            return self.attachment_data(id, fetch_id).await;
+        }
+        // No attachment id: a small part, whose data comes with the message
+        let url = self.url(&format!("/messages/{}", urlencode(id)));
+        let m: GmailMessage = self.call("messages.get", |h| h.get(&url).query(&[("format", "full")])).await?;
+        let gone = || GmailError::new(404, "Gmail no longer has this attachment");
+        let part = m.payload.as_ref().and_then(|p| find_part(p, &att.part_id)).ok_or_else(gone)?;
+        let body = part.body.clone().unwrap_or_default();
+        if let Some(data) = body.data.as_deref().filter(|d| !d.is_empty()) {
+            return Ok(decode_part_bytes(data));
+        }
+        match body.attachment_id.as_deref().filter(|a| !a.is_empty()) {
+            Some(fetch_id) => self.attachment_data(id, fetch_id).await,
+            None if body.size.unwrap_or(0) == 0 => Ok(Vec::new()),
+            None => Err(gone()),
+        }
+    }
+}
+
+/// Messages whose part structure is fetched at once
+const LIST_ATTACHMENTS_CONCURRENCY: usize = 6;
+
+impl GmailClient {
+    /// One message's part structure, bodies left out by the fields mask
+    async fn attachment_parts(&self, id: &str, fields: &str) -> GResult<Option<Vec<Attachment>>> {
+        let url = self.url(&format!("/messages/{}", urlencode(id)));
+        let res: GResult<GmailMessage> =
+            self.call("messages.get", |h| h.get(&url).query(&[("format", "full"), ("fields", fields)])).await;
+        match res {
+            Ok(m) => Ok(Some(extract_attachments(m.payload.as_ref()))),
+            Err(e) if e.status == 404 => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// users.messages.attachments.get, decoded
+    async fn attachment_data(&self, id: &str, fetch_id: &str) -> GResult<Vec<u8>> {
+        let url = self.url(&format!("/messages/{}/attachments/{}", urlencode(id), urlencode(fetch_id)));
+        let body: AttachmentBody = self.call("attachments.get", |h| h.get(&url)).await?;
+        Ok(decode_part_bytes(body.data.as_deref().unwrap_or("")))
+    }
 }
 
 // ---------- parsing ----------
@@ -520,6 +582,7 @@ pub struct GmailMessage {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePart {
+    pub part_id: Option<String>,
     pub mime_type: Option<String>,
     pub filename: Option<String>,
     #[serde(default)]
@@ -536,8 +599,18 @@ pub struct Header {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PartBody {
     pub data: Option<String>,
+    /// Decoded size in bytes
+    pub size: Option<i64>,
+    /// Set when the content must be fetched with attachments.get
+    pub attachment_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AttachmentBody {
+    data: Option<String>,
 }
 
 static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?)<([^<>]+)>\s*$").unwrap());
@@ -592,6 +665,11 @@ pub fn parse_address_list(input: Option<&str>) -> Vec<Mailbox> {
 
 /// Node's lenient base64url decode (padding optional, standard alphabet tolerated)
 fn decode_part_data(data: &str) -> String {
+    String::from_utf8_lossy(&decode_part_bytes(data)).into_owned()
+}
+
+/// The bytes of a base64url `data` field (lenient, as [`decode_part_data`])
+pub fn decode_part_bytes(data: &str) -> Vec<u8> {
     let cleaned: String = data
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '=')
@@ -601,12 +679,11 @@ fn decode_part_data(data: &str) -> String {
             c => c,
         })
         .collect();
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cleaned.as_bytes()).unwrap_or_else(|_| {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cleaned.as_bytes()).unwrap_or_else(|_| {
         // Trailing garbage: decode what forms whole quanta, as Node does
         let usable = cleaned.len() - cleaned.len() % 4;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&cleaned.as_bytes()[..usable]).unwrap_or_default()
-    });
-    String::from_utf8_lossy(&bytes).into_owned()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,15 +693,35 @@ pub struct Bodies {
     pub has_calendar: bool,
 }
 
-/// Depth-first walk for the first text/plain and text/html parts, plus
-/// calendar detection; HTML-only (or token-text) mail gets derived text
+/// A part header's value (first of that name)
+fn part_header<'a>(p: &'a MessagePart, name: &str) -> Option<&'a str> {
+    p.headers.iter().flatten().find(|h| h.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))?.value.as_deref()
+}
+
+/// Content-Disposition type, lowercased ("inline", "attachment")
+fn disposition_of(p: &MessagePart) -> Option<String> {
+    let v = part_header(p, "content-disposition")?;
+    let ty = v.split(';').next().unwrap_or("").trim().to_lowercase();
+    (!ty.is_empty()).then_some(ty)
+}
+
+/// A text part that is a file rather than a body: marked as an attachment,
+/// or named without being marked inline
+fn is_text_file(p: &MessagePart) -> bool {
+    is_file_part(disposition_of(p).as_deref(), p.filename.as_deref())
+}
+
+/// Depth-first walk for the first text/plain and text/html parts that
+/// aren't files, plus calendar detection; HTML-only (or token-text) mail
+/// gets derived text
 pub fn extract_bodies(part: Option<&MessagePart>) -> Bodies {
     fn walk(p: &MessagePart, text: &mut String, html: &mut Option<String>, cal: &mut bool) {
         let mime = p.mime_type.as_deref().unwrap_or("");
         if mime == "text/calendar" || p.filename.as_deref().unwrap_or("").to_lowercase().ends_with(".ics") {
             *cal = true;
         }
-        let data = p.body.as_ref().and_then(|b| b.data.as_deref()).filter(|d| !d.is_empty());
+        let data =
+            p.body.as_ref().and_then(|b| b.data.as_deref()).filter(|d| !d.is_empty() && !is_text_file(p));
         match data {
             Some(d) if mime == "text/plain" && text.is_empty() => *text = decode_part_data(d),
             Some(d) if mime == "text/html" && html.is_none() => *html = Some(decode_part_data(d)),
@@ -641,6 +738,87 @@ pub fn extract_bodies(part: Option<&MessagePart>) -> Bodies {
         walk(p, &mut text, &mut html, &mut has_calendar);
     }
     Bodies { text: best_plain_text(&text, html.as_deref()), html, has_calendar }
+}
+
+/// Every part that is not the message's text or HTML body, in structure
+/// order: files, inline images, attached messages. Multiparts are walked
+/// into; an attached message (message/rfc822) is one attachment, its own
+/// parts are not. Which parts are inline is guessed (a Content-ID inside a
+/// multipart/related, or marked inline); [`parse_gmail_message`] settles it
+/// against the HTML when it has it.
+pub fn extract_attachments(part: Option<&MessagePart>) -> Vec<Attachment> {
+    fn walk(p: &MessagePart, in_related: bool, out: &mut Vec<Attachment>) {
+        let mime = p.mime_type.as_deref().unwrap_or("application/octet-stream").trim().to_lowercase();
+        if mime.starts_with("multipart/") {
+            let related = mime == "multipart/related";
+            for child in p.parts.iter().flatten() {
+                walk(child, related, out);
+            }
+            return;
+        }
+        let filename = p.filename.as_deref().unwrap_or("").trim().to_string();
+        let disposition = disposition_of(p);
+        let is_file = is_file_part(disposition.as_deref(), Some(&filename));
+        // Bodies, and a calendar alternative to them (invites attach the .ics again)
+        if matches!(mime.as_str(), "text/plain" | "text/html" | "text/calendar") && !is_file {
+            return;
+        }
+        let body = p.body.as_ref();
+        let fetch_id = body.and_then(|b| b.attachment_id.clone()).filter(|a| !a.is_empty());
+        let size = body
+            .and_then(|b| b.size)
+            .or_else(|| body.and_then(|b| b.data.as_deref()).map(|d| decode_part_bytes(d).len() as i64))
+            .unwrap_or(0);
+        // An empty, nameless leaf is structure, not a file
+        if filename.is_empty() && fetch_id.is_none() && size == 0 && mime != "message/rfc822" {
+            return;
+        }
+        let content_id = part_header(p, "content-id")
+            .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
+            .filter(|c| !c.is_empty());
+        out.push(Attachment {
+            idx: out.len() as i64,
+            part_id: p.part_id.clone().unwrap_or_default(),
+            filename,
+            inline: guess_inline(content_id.as_deref(), disposition.as_deref(), in_related),
+            mime_type: mime,
+            size,
+            content_id,
+            disposition,
+            fetch_id,
+            encoding: None,
+        });
+    }
+    let mut out = Vec::new();
+    if let Some(p) = part {
+        walk(p, false, &mut out);
+    }
+    out
+}
+
+/// The part with this `partId` (the payload itself is "")
+fn find_part<'a>(p: &'a MessagePart, part_id: &str) -> Option<&'a MessagePart> {
+    if p.part_id.as_deref().unwrap_or("") == part_id {
+        return Some(p);
+    }
+    p.parts.iter().flatten().find_map(|c| find_part(c, part_id))
+}
+
+/// Nesting levels of parts the attachment fields mask reaches (mixed →
+/// related → alternative is three; mail rarely goes past five)
+pub const PART_DEPTH: usize = 8;
+
+/// A `fields` mask for messages.get that keeps the part structure (ids,
+/// types, names, headers, sizes, attachment ids) and drops every body's data
+pub fn attachment_fields(depth: usize) -> String {
+    fn part(depth: usize) -> String {
+        let mut s = String::from("partId,mimeType,filename,headers(name,value),body(size,attachmentId)");
+        if depth > 0 {
+            s.push_str(&format!(",parts({})", part(depth - 1)));
+        }
+        s
+    }
+    format!("id,payload({})", part(depth))
 }
 
 /// Gmail snippets are HTML-entity encoded (same replacement order as TS)
@@ -707,6 +885,12 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
     let header = |k: &str| headers.get(k).map(String::as_str);
     let labels: &[String] = res.label_ids.as_deref().unwrap_or(&[]);
     let bodies = extract_bodies(res.payload.as_ref());
+    // The metadata format carries no parts: leave what is stored alone
+    let attachments = (body_state == BodyState::Full).then(|| {
+        let mut a = extract_attachments(res.payload.as_ref());
+        mark_inline(&mut a, bodies.html.as_deref());
+        a
+    });
     let from = parse_address_list(header("from")).into_iter().next().unwrap_or_default();
     let reply_to = parse_address_list(header("reply-to")).into_iter().next();
     let references = header("references")
@@ -743,6 +927,7 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         flagged: state.flagged,
         category: category_of(labels, bodies.has_calendar).to_string(),
         important: state.important,
+        attachments,
     }
 }
 

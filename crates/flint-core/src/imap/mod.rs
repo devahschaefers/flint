@@ -42,12 +42,14 @@ pub mod smtp;
 
 pub use config::{looks_like_app_password, normalize_app_password, ImapConfig, Security};
 
+use crate::attachments::{guess_inline, mark_inline};
 use crate::db::{Db, ImapCopy, ImapMailboxRow, ImapScanResult, ParsedMessage};
 use crate::google::gmail::{
     DraftRef, GResult, GmailApi, GmailError, HistoryPage, IdPage, ListOpts, Profile, SentRef,
 };
 use crate::storage::html_to_text::best_plain_text;
-use async_imap::imap_proto::{BodyStructure, ContentEncoding, SectionPath};
+use crate::types::Attachment;
+use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding, SectionPath};
 use async_imap::types::{Fetch, Flag};
 use async_trait::async_trait;
 use conn::{Conn, Lease, Pool};
@@ -149,6 +151,90 @@ fn param<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>, name: &str) -> 
     params.as_ref()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_ref())
 }
 
+fn encoding_name(e: &ContentEncoding<'_>) -> String {
+    match e {
+        ContentEncoding::SevenBit => "7bit".into(),
+        ContentEncoding::EightBit => "8bit".into(),
+        ContentEncoding::Binary => "binary".into(),
+        ContentEncoding::Base64 => "base64".into(),
+        ContentEncoding::QuotedPrintable => "quoted-printable".into(),
+        ContentEncoding::Other(o) => o.to_lowercase(),
+    }
+}
+
+fn params_of<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>) -> Vec<(&'a str, &'a str)> {
+    params.iter().flatten().map(|(k, v)| (k.as_ref(), v.as_ref())).collect()
+}
+
+/// A part's file name, decoded from its BODYSTRUCTURE parameters
+fn structure_filename(common: &BodyContentCommon<'_>) -> String {
+    let ctype = format!("{}/{}", common.ty.ty, common.ty.subtype);
+    let ctype_params = params_of(&common.ty.params);
+    let disp_params = common.disposition.as_ref().map(|d| params_of(&d.params)).unwrap_or_default();
+    let disposition = common.disposition.as_ref().map(|d| (d.ty.as_ref(), disp_params.as_slice()));
+    parse::decode_filename(&ctype, &ctype_params, disposition)
+}
+
+/// Every part that is not the text or HTML body, from BODYSTRUCTURE: files,
+/// inline images, attached messages (one attachment each; their own parts
+/// are not walked). `part_id` is the IMAP section to fetch it by. Which are
+/// inline is guessed (a Content-ID in a multipart/related, or marked inline)
+/// until the HTML settles it.
+pub fn attachments_from_structure(bs: &BodyStructure<'_>) -> Vec<Attachment> {
+    fn leaf(common: &BodyContentCommon<'_>, other: &BodyContentSinglePart<'_>, path: &[u32], in_related: bool, message: bool, out: &mut Vec<Attachment>) {
+        let mime = format!("{}/{}", common.ty.ty.to_lowercase(), common.ty.subtype.to_lowercase());
+        let disposition = common.disposition.as_ref().map(|d| d.ty.to_lowercase()).filter(|d| !d.is_empty());
+        let filename = structure_filename(common);
+        let is_file = parse::is_file_part(disposition.as_deref(), Some(&filename));
+        if !message && matches!(mime.as_str(), "text/plain" | "text/html" | "text/calendar") && !is_file {
+            return;
+        }
+        let encoding = encoding_name(&other.transfer_encoding);
+        let octets = other.octets as i64;
+        if !message && filename.is_empty() && octets == 0 {
+            return;
+        }
+        // BODYSTRUCTURE counts encoded octets: base64 is 57 bytes per 78-octet line
+        let size = if encoding == "base64" { octets * 57 / 78 } else { octets };
+        let content_id = other
+            .id
+            .as_deref()
+            .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
+            .filter(|c| !c.is_empty());
+        out.push(Attachment {
+            idx: out.len() as i64,
+            part_id: if path.is_empty() { "1".into() } else { path_str(path) },
+            filename,
+            mime_type: mime,
+            size,
+            inline: guess_inline(content_id.as_deref(), disposition.as_deref(), in_related),
+            content_id,
+            disposition,
+            fetch_id: None,
+            encoding: Some(encoding),
+        });
+    }
+    fn walk(bs: &BodyStructure<'_>, path: Vec<u32>, in_related: bool, out: &mut Vec<Attachment>) {
+        match bs {
+            BodyStructure::Multipart { common, bodies, .. } => {
+                let related = common.ty.subtype.eq_ignore_ascii_case("related");
+                for (i, b) in bodies.iter().enumerate() {
+                    let mut p = path.clone();
+                    p.push(i as u32 + 1);
+                    walk(b, p, related, out);
+                }
+            }
+            BodyStructure::Text { common, other, .. } | BodyStructure::Basic { common, other, .. } => {
+                leaf(common, other, &path, in_related, false, out)
+            }
+            BodyStructure::Message { common, other, .. } => leaf(common, other, &path, in_related, true, out),
+        }
+    }
+    let mut out = Vec::new();
+    walk(bs, Vec::new(), false, &mut out);
+    out
+}
+
 /// Which parts hold the text and HTML bodies (first non-attachment of each,
 /// depth first, not descending into attached messages), and whether any
 /// part is a calendar
@@ -173,22 +259,15 @@ pub fn plan_parts(bs: &BodyStructure<'_>) -> PartPlan {
                 if parse::is_calendar(&ty, &sub, filename) {
                     plan.has_calendar = true;
                 }
-                let attachment = common.disposition.as_ref().is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment"));
-                if ty != "text" || attachment {
+                let disposition = common.disposition.as_ref().map(|d| d.ty.to_lowercase());
+                if ty != "text" || parse::is_file_part(disposition.as_deref(), filename) {
                     return;
                 }
                 let spec = || PartSpec {
                     path: if path.is_empty() { vec![1] } else { path.clone() },
                     mime: format!("{ty}/{sub}"),
                     charset: param(&common.ty.params, "charset").map(str::to_string),
-                    encoding: match &other.transfer_encoding {
-                        ContentEncoding::SevenBit => "7bit".into(),
-                        ContentEncoding::EightBit => "8bit".into(),
-                        ContentEncoding::Binary => "binary".into(),
-                        ContentEncoding::Base64 => "base64".into(),
-                        ContentEncoding::QuotedPrintable => "quoted-printable".into(),
-                        ContentEncoding::Other(o) => o.to_string(),
-                    },
+                    encoding: encoding_name(&other.transfer_encoding),
                 };
                 if sub == "plain" && plan.text.is_none() {
                     plan.text = Some(spec());
@@ -637,11 +716,14 @@ impl ImapClient {
             if !full {
                 for chunk in copies.chunks(META_CHUNK) {
                     let uids: Vec<u32> = chunk.iter().map(|x| x.uid).collect();
-                    for f in c.uid_fetch(&uid_set(&uids), "(UID BODY.PEEK[HEADER])").await? {
+                    for f in c.uid_fetch(&uid_set(&uids), "(UID BODYSTRUCTURE BODY.PEEK[HEADER])").await? {
                         let Some(x) = f.uid.and_then(|u| by_uid.get(&u)) else { continue };
                         let info = parse::parse_header_block(f.header().unwrap_or_default());
                         let env = self.envelope(&x.key, &info, x.date, &roles)?;
-                        out.insert(x.key.clone(), parse::to_parsed(&info, None, &env));
+                        let mut p = parse::to_parsed(&info, None, &env);
+                        // Attachments come with the metadata: BODYSTRUCTURE is cheap
+                        p.attachments = f.bodystructure().map(attachments_from_structure);
+                        out.insert(x.key.clone(), p);
                     }
                 }
                 continue;
@@ -662,12 +744,14 @@ impl ImapClient {
                 batches.push(batch);
             }
             for b in batches {
-                for f in c.uid_fetch(&uid_set(&b), "(UID BODY.PEEK[])").await? {
+                for f in c.uid_fetch(&uid_set(&b), "(UID BODYSTRUCTURE BODY.PEEK[])").await? {
                     let Some(x) = f.uid.and_then(|u| by_uid.get(&u)) else { continue };
                     let raw = f.body().unwrap_or_default();
                     let info = parse::parse_header_block(raw);
                     let env = self.envelope(&x.key, &info, x.date, &roles)?;
-                    out.insert(x.key.clone(), parse::parse_full(raw, &env));
+                    let mut p = parse::parse_full(raw, &env);
+                    p.attachments = f.bodystructure().map(|bs| with_inline(attachments_from_structure(bs), p.body_html.as_deref()));
+                    out.insert(x.key.clone(), p);
                 }
             }
             for x in large {
@@ -705,9 +789,22 @@ impl ImapClient {
                 }
             }
         }
+        let attachments = f.bodystructure().map(|bs| with_inline(attachments_from_structure(bs), html.as_deref()));
         let bodies = Bodies { text: best_plain_text(&text, html.as_deref()), html, has_calendar: plan.has_calendar };
         let env = self.envelope(&x.key, &info, x.date, roles)?;
-        Ok(Some(parse::to_parsed(&info, Some(bodies), &env)))
+        let mut p = parse::to_parsed(&info, Some(bodies), &env);
+        p.attachments = attachments;
+        Ok(Some(p))
+    }
+
+    /// One copy of this message to read from, waiting out a move of ours
+    async fn locate_one(&self, id: &str) -> GResult<Option<ImapCopy>> {
+        let ids = [id.to_string()];
+        if let Some(x) = self.locate(&ids)?.into_values().flatten().next() {
+            return Ok(Some(x));
+        }
+        drop(self.map_lock.lock().await);
+        Ok(self.locate(&ids)?.into_values().flatten().next())
     }
 
     async fn get_one(&self, id: &str, full: bool) -> GResult<Option<ParsedMessage>> {
@@ -1014,6 +1111,56 @@ impl GmailApi for ImapClient {
         self.pool.done(lease);
         Ok(())
     }
+
+    async fn list_attachments(&self, ids: &[String]) -> GResult<Vec<Option<Vec<Attachment>>>> {
+        let located = self.locate(ids)?;
+        let mut found: HashMap<String, Vec<Attachment>> = HashMap::new();
+        if !located.is_empty() {
+            let mut lease = self.lease().await?;
+            let c = &mut lease.conn;
+            for (mailbox, copies) in &located {
+                c.select(mailbox).await?;
+                let by_uid: HashMap<u32, &ImapCopy> = copies.iter().map(|x| (x.uid, x)).collect();
+                for chunk in copies.chunks(META_CHUNK) {
+                    let uids: Vec<u32> = chunk.iter().map(|x| x.uid).collect();
+                    for f in c.uid_fetch(&uid_set(&uids), "(UID BODYSTRUCTURE)").await? {
+                        let Some(x) = f.uid.and_then(|u| by_uid.get(&u)) else { continue };
+                        if let Some(bs) = f.bodystructure() {
+                            found.insert(x.key.clone(), attachments_from_structure(bs));
+                        }
+                    }
+                }
+            }
+            self.pool.done(lease);
+        }
+        Ok(ids.iter().map(|id| found.remove(id)).collect())
+    }
+
+    async fn get_attachment(&self, id: &str, att: &Attachment) -> GResult<Vec<u8>> {
+        let section: Vec<u32> = att
+            .part_id
+            .split('.')
+            .map(|n| n.parse::<u32>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| GmailError::new(400, format!("not an IMAP body section: {:?}", att.part_id)))?;
+        let x = self.locate_one(id).await?.ok_or_else(|| GmailError::new(404, "This message is no longer on the server"))?;
+        let mut lease = self.lease().await?;
+        let c = &mut lease.conn;
+        c.select(&x.mailbox).await?;
+        let fetched = c.uid_fetch(&x.uid.to_string(), &format!("(UID BODY.PEEK[{}])", att.part_id)).await?;
+        self.pool.done(lease);
+        let f = fetched.first().ok_or_else(|| GmailError::new(404, "This message is no longer on the server"))?;
+        let raw = f
+            .section(&SectionPath::Part(section, None))
+            .ok_or_else(|| GmailError::new(404, "The server returned no data for this attachment"))?;
+        Ok(parse::decode_transfer(att.encoding.as_deref().unwrap_or("7bit"), raw))
+    }
+}
+
+/// Attachments with the inline ones settled against the HTML, when there is HTML
+fn with_inline(mut atts: Vec<Attachment>, html: Option<&str>) -> Vec<Attachment> {
+    mark_inline(&mut atts, html);
+    atts
 }
 
 impl ImapClient {

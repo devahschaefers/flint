@@ -29,6 +29,7 @@ WITH agg AS (
     SUM(folder = 'inbox') AS f_inbox, SUM(folder = 'archive') AS f_archive,
     SUM(folder = 'sent') AS f_sent, SUM(folder = 'drafts') AS f_drafts,
     SUM(folder = 'trash') AS f_trash, SUM(folder = 'spam') AS f_spam,
+    MAX(COALESCE(att_count, 0) > 0) AS has_att,
     (SELECT x.id FROM messages x
        WHERE x.account_id = m.account_id AND x.thread_key = m.thread_key
        ORDER BY x.date DESC, x.id DESC LIMIT 1) AS latest_id
@@ -36,7 +37,7 @@ WITH agg AS (
   WHERE (@accountId IS NULL OR account_id = @accountId) AND thread_key IS NOT NULL {inner_filter}
   GROUP BY account_id, thread_key
 )
-SELECT agg.account_id, agg.thread_key, agg.latest_date, agg.n, agg.unread, agg.flagged, agg.important,
+SELECT agg.account_id, agg.thread_key, agg.latest_date, agg.n, agg.unread, agg.flagged, agg.important, agg.has_att,
   agg.f_inbox, agg.f_archive, agg.f_sent, agg.f_drafts, agg.f_trash, agg.f_spam,
   l.subject, l.snippet, l.category, l.from_name, l.from_addr, l.to_json,
   l.folder AS latest_folder, l.state, l.send_after, l.send_error, l.message_id_hdr,
@@ -87,6 +88,7 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
             send_error: r.get("send_error")?,
         },
         counterpart: cp_addr.filter(|a| !a.is_empty()).map(|address| Mailbox { name: cp_name, address }),
+        has_attachments: r.get::<_, i64>("has_att")? == 1,
     })
 }
 
