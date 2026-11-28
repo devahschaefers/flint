@@ -51,7 +51,6 @@ pub struct HtmlBody {
     height: f32,
     /// Painted width, CSS px (past the column when the mail is fixed-width)
     content_width: f32,
-    blocked: usize,
     /// Shown as its sender designed it, on a light page
     paper: bool,
     shown: Option<Target>,
@@ -101,7 +100,6 @@ impl HtmlBody {
             image: None,
             height: 0.0,
             content_width: 0.0,
-            blocked: 0,
             paper: false,
             shown: None,
             in_flight: None,
@@ -114,10 +112,6 @@ impl HtmlBody {
 
     pub fn doc_id(&self) -> u64 {
         self.doc_id
-    }
-
-    pub fn blocked(&self) -> usize {
-        self.blocked
     }
 
     pub fn failed(&self) -> bool {
@@ -184,7 +178,7 @@ impl FlintApp {
             };
             worker.render(doc_id, html.to_string(), opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
-                (image, p.height, p.content_width, p.blocked, p.paper, p.lines)
+                (image, p.height, p.content_width, p.paper, p.lines)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -193,7 +187,7 @@ impl FlintApp {
                 let Some(body) = this.html_body_mut(&key) else { return };
                 body.in_flight = None;
                 match result {
-                    Ok((Some(image), height, content_width, blocked, paper, lines)) => {
+                    Ok((Some(image), height, content_width, paper, lines)) => {
                         // A new document: what was selected in the old one is gone,
                         // and the window's selection is asked of this one afresh
                         body.pointer.lines.replace(Arc::new(lines));
@@ -203,7 +197,6 @@ impl FlintApp {
                         body.paper = paper;
                         body.height = height;
                         body.content_width = content_width;
-                        body.blocked = blocked;
                         body.shown = Some(target);
                     }
                     Ok((None, ..)) => body.failed = true,

@@ -1,6 +1,5 @@
-//! GPUI's HTTP client hook, used only to fetch remote images in mail the
-//! reader chose to load ("Load images"). Plain GET over ureq on a short-lived
-//! thread per request; anything that is not http(s) is refused.
+//! GPUI's HTTP client hook, used only to fetch remote images in mail. Plain
+//! GET over ureq on a short-lived thread per request; anything that is not http(s) is refused.
 
 use futures::future::BoxFuture;
 use gpui_kit::http_client::{http, AsyncBody, HttpClient, Request, Response, Url};

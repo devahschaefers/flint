@@ -1,8 +1,8 @@
 //! One conversation, fetched whole when opened (missing bodies pulled from
 //! Gmail first) and re-fetched on every mail change. Older messages fold to
-//! one line; HTML bodies are sanitized with remote images blocked until the
-//! reader asks. The reply composer at the end has three layers: a quiet pill,
-//! a docked card (drag-resizable), and fullscreen.
+//! one line; HTML bodies load their remote images. The reply composer at the
+//! end has three layers: a quiet pill, a docked card (drag-resizable), and
+//! fullscreen.
 
 use crate::app::*;
 use crate::theme::*;
@@ -37,8 +37,6 @@ pub struct ThreadState {
     pub loaded: bool,
     seq: u64,
     expanded: HashSet<String>,
-    /// Messages whose remote images the reader chose to load
-    images: HashSet<String>,
     pub reply_mode: ReplyMode,
     pub reply: Entity<TextareaState>,
     pub reply_text: String,
@@ -84,7 +82,6 @@ impl ThreadState {
             loaded: false,
             seq: 0,
             expanded: HashSet::new(),
-            images: HashSet::new(),
             reply_mode: ReplyMode::Collapsed,
             reply,
             reply_text: saved,
@@ -318,53 +315,18 @@ impl FlintApp {
 
         let body: AnyElement = match &m.body_html {
             Some(html) => {
-                let allow = self.thread().is_some_and(|t| t.images.contains(&key));
                 if let Some(t) = self.thread_mut() {
                     t.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html));
                 }
-                let rendered = self.html_body(&key, selection_order(i), allow, window, cx);
-                let (blocked, failed) = self
-                    .thread()
-                    .and_then(|t| t.html.get(&key))
-                    .map(|b| (b.blocked(), b.failed()))
-                    .unwrap_or((0, false));
-                let k = key.clone();
+                let rendered = self.html_body(&key, selection_order(i), true, window, cx);
+                let failed = self.thread().and_then(|t| t.html.get(&key)).is_some_and(|b| b.failed());
                 let content = match rendered {
                     Some(el) => el,
                     // Blitz could not lay it out: fall back to the document view
-                    None if failed => html_view(("html", i), sanitize_for_display(html, allow).html).into_any_element(),
+                    None if failed => html_view(("html", i), sanitize_for_display(html, true).html).into_any_element(),
                     None => self.html_placeholder().into_any_element(),
                 };
-                div()
-                    .when(blocked > 0 && !allow, |d| {
-                        d.child(
-                            div()
-                                .mt(px(10.))
-                                .flex()
-                                .gap(px(4.))
-                                .text_size(px(12.))
-                                .text_color(c(LABEL))
-                                .child("Images hidden ·")
-                                .child(
-                                    div()
-                                        .id(("load-images", i))
-                                        .cursor_pointer()
-                                        .text_color(c(ACCENT))
-                                        .hover(|s| s.text_color(c(ACCENT_LIGHT)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            // A draft's block opens the composer on click; this is not that
-                                            cx.stop_propagation();
-                                            if let Some(t) = this.thread_mut() {
-                                                t.images.insert(k.clone());
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("Load images"),
-                                ),
-                        )
-                    })
-                    .child(div().mt(px(10.)).child(content))
-                    .into_any_element()
+                div().mt(px(10.)).child(content).into_any_element()
             }
             None => {
                 let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
