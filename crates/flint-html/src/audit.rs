@@ -146,7 +146,7 @@ pub(crate) fn audit(doc: &BaseDocument, ground: [u8; 3]) -> Audit {
         let fg = over(fg, bg);
         let ratio = contrast_ratio(fg, bg);
         let c = Contrast { ratio, fg: to_u8(fg), bg: to_u8(bg), chars };
-        if ratio >= MIN_CONTRAST && ratio < COMFORTABLE_CONTRAST && on_ground {
+        if (MIN_CONTRAST..COMFORTABLE_CONTRAST).contains(&ratio) && on_ground {
             out.dim_runs.push(LowRun { element: parent.id, contrast: c, color, on_ground });
         }
         if ratio < MIN_CONTRAST {

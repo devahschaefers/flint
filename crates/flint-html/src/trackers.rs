@@ -128,7 +128,7 @@ fn css_value(style: &str, property: &str) -> Option<String> {
         .filter_map(|decl| decl.split_once(':'))
         .filter(|(name, _)| name.trim() == property)
         .map(|(_, value)| value.trim().to_string())
-        .last()
+        .next_back()
 }
 
 /// A length in px: `1`, `1px`, `0`, `1.0px !important`; not percentages or other units
