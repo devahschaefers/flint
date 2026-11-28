@@ -127,6 +127,8 @@ pub struct Call {
 }
 
 type F<A, R> = Box<dyn Fn(A) -> GResult<R> + Send + Sync>;
+/// Per message: its attachments, or None when gone
+type AttachmentLists = Vec<Option<Vec<Attachment>>>;
 /// (raw RFC 822, threadId)
 type SendArgs = (Vec<u8>, Option<String>);
 
@@ -148,7 +150,7 @@ pub struct Scripts {
     pub find_draft_id_for_message: Option<F<String, Option<String>>>,
     pub trash: Option<F<String, ()>>,
     pub untrash: Option<F<String, ()>>,
-    pub list_attachments: Option<F<Vec<String>, Vec<Option<Vec<Attachment>>>>>,
+    pub list_attachments: Option<F<Vec<String>, AttachmentLists>>,
     /// (message id, the attachment asked for)
     pub get_attachment: Option<F<(String, Attachment), Vec<u8>>>,
 }

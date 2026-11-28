@@ -236,7 +236,7 @@ fn v5_migration_marks_stored_mail_unknown_without_rewriting_the_file() {
             )
             .unwrap();
         for i in 0..n {
-            insert.execute(rusqlite::params![format!("g{i}"), i as i64]).unwrap();
+            insert.execute(rusqlite::params![format!("g{i}"), i]).unwrap();
         }
         drop(insert);
         c.execute_batch("COMMIT").unwrap();

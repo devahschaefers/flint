@@ -1243,7 +1243,8 @@ mod tests {
     fn bodystructure_gives_every_attachment_and_its_section() {
         with_structure(&newsletter(), |bs| {
             let atts = attachments_from_structure(bs);
-            let summary: Vec<(&str, &str, &str, i64, bool, Option<&str>)> = atts
+            type Row<'a> = (&'a str, &'a str, &'a str, i64, bool, Option<&'a str>);
+            let summary: Vec<Row> = atts
                 .iter()
                 .map(|a| (a.part_id.as_str(), a.filename.as_str(), a.mime_type.as_str(), a.size, a.inline, a.encoding.as_deref()))
                 .collect();

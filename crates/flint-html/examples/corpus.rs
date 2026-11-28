@@ -275,7 +275,7 @@ fn one(args: &[String]) -> i32 {
     let total_ms = t.elapsed().as_secs_f64() * 1000.0;
     let ground = if painted.paper { PAPER_GROUND } else { APP_GROUND };
     let audit = doc.audit(ground);
-    let painted_any = painted.rgba.chunks_exact(4).any(|p| p[3] > 0);
+    let painted_any = painted.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0);
     let hash = fnv(&painted.rgba) ^ ((painted.pixel_width as u64) << 32 | painted.pixel_height as u64) ^ painted.paper as u64;
     if let Some(p) = app_png {
         save_png(&painted.rgba, painted.pixel_width, painted.pixel_height, ground, p);
@@ -293,7 +293,7 @@ fn one(args: &[String]) -> i32 {
     });
 
     // Painted nothing at all; on paper, nothing but the background either
-    let painted_any = painted_any && !(painted.paper && audit.visible_chars > 0 && painted.rgba.chunks_exact(4).all(|p| p[3] == 0 || p[..3] == painted.rgba[..3]));
+    let painted_any = painted_any && !(painted.paper && audit.visible_chars > 0 && painted.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0 || p[..3] == painted.rgba[..3]));
     if painted.height <= 1.0 || (!painted_any && audit.visible_chars > 0) {
         flags.push("blank");
     }
@@ -408,7 +408,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 /// Premultiplied RGBA over an opaque ground, saved as PNG
 fn save_png(rgba: &[u8], w: u32, h: u32, ground: [u8; 3], path: &str) {
     let mut px = rgba.to_vec();
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for i in 0..3 {
             p[i] = (p[i] as u32 + ground[i] as u32 * (255 - a) / 255).min(255) as u8;
