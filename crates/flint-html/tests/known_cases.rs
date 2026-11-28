@@ -23,7 +23,7 @@ fn known_cases_render_readably() {
     for id in ids {
         let html = String::from_utf8_lossy(&std::fs::read(corpus.join("html").join(format!("{id}.html"))).unwrap()).into_owned();
         // No fetcher: nothing leaves the machine
-        let opts = RenderOptions { width: 700.0, scale: 1.0, fetch: None, appearance: Appearance::Adaptive };
+        let opts = RenderOptions { width: 700.0, scale: 1.0, fetch: None, parts: None, appearance: Appearance::Adaptive };
         let mut doc = MailDocument::new(&html, &opts).unwrap();
         let painted = doc.paint();
         let audit = doc.audit(if painted.paper { PAPER_GROUND } else { APP_GROUND });

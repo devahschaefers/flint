@@ -65,7 +65,7 @@ fn main() {
             _ => Appearance::Adaptive,
         };
         let fetch = placeholder_fetcher_for(&html, Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-        let opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), appearance };
+        let opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), parts: None, appearance };
         let doc = MailDocument::new(&html, &opts).expect("render");
         print!("{}", doc.outline(depth));
         return;
@@ -262,7 +262,7 @@ fn one(args: &[String]) -> i32 {
     let images = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fetch = placeholder_fetcher_for(&html, images.clone());
     let t = Instant::now();
-    let opts = RenderOptions { width: WIDTH, scale, fetch: Some(fetch.clone()), appearance: Appearance::Adaptive };
+    let opts = RenderOptions { width: WIDTH, scale, fetch: Some(fetch.clone()), parts: None, appearance: Appearance::Adaptive };
     let mut doc = match MailDocument::new(&html, &opts) {
         Ok(d) => d,
         Err(e) => {
@@ -282,7 +282,7 @@ fn one(args: &[String]) -> i32 {
     }
 
     // The sender's design: same engine, no app styling, light scheme, white page
-    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), appearance: Appearance::Original };
+    let ref_opts = RenderOptions { width: WIDTH, scale: 1.0, fetch: Some(fetch), parts: None, appearance: Appearance::Original };
     let reference = MailDocument::new(&html, &ref_opts).ok().map(|mut d| {
         let audit = d.audit(WHITE);
         if let Some(p) = ref_png {

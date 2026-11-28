@@ -6,8 +6,9 @@
 //! painting so clicks can be hit-tested against the real layout.
 //!
 //! Safety: Blitz runs no scripts and fetches nothing on its own; every
-//! resource request goes through [`MailNet`], which only answers `data:` URLs
-//! unless remote images were allowed for this message, and counts what it
+//! resource request goes through [`MailNet`], which only answers `data:` URLs,
+//! `cid:` URLs (the message's own inline parts) through the app, and remote
+//! ones when remote images were allowed for this message, and counts what it
 //! refused (tracking pixels, remote images, remote stylesheets and fonts).
 
 pub mod audit;
@@ -54,7 +55,8 @@ table { max-width: 100%; }
 /// The app's reading ground behind mail (sRGB), which a transparent body shows through
 pub const APP_GROUND: [u8; 3] = [0x15, 0x15, 0x15];
 
-/// Fetches a remote resource when remote content is allowed (http/https only)
+/// Fetches a resource for a render: a remote one when remote content is
+/// allowed (http/https), or one of the message's own parts (`cid:`)
 pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// What the reader's page under mail looks like (sRGB) when mail is shown
@@ -93,6 +95,9 @@ pub struct RenderOptions {
     pub scale: f32,
     /// When set, remote images and stylesheets are fetched with it
     pub fetch: Option<Fetcher>,
+    /// When set, `cid:` URLs (images sent inside the message) are answered
+    /// with it, whether or not remote content is allowed
+    pub parts: Option<Fetcher>,
     pub appearance: Appearance,
 }
 
@@ -124,9 +129,11 @@ pub struct Painted {
 const BASE_URL: &str = "https://flint.invalid/";
 const BASE_HOST: &str = "flint.invalid";
 
-/// Answers `data:` URLs itself; everything else only through the fetcher
+/// Answers `data:` URLs itself, `cid:` through the parts fetcher, the web
+/// only through the remote fetcher
 struct MailNet {
     fetch: Option<Fetcher>,
+    parts: Option<Fetcher>,
     blocked: AtomicUsize,
     /// Tracking pixels in this message (normalized URLs), never fetched
     trackers: HashSet<String>,
@@ -135,7 +142,7 @@ struct MailNet {
 }
 
 impl MailNet {
-    fn new(fetch: Option<Fetcher>, html: &str) -> MailNet {
+    fn new(fetch: Option<Fetcher>, parts: Option<Fetcher>, html: &str) -> MailNet {
         // Both as written and as the URL parser normalizes it, which is what
         // a request carries
         let trackers = trackers::tracking_images(html)
@@ -145,7 +152,7 @@ impl MailNet {
                 std::iter::once(src).chain(normalized)
             })
             .collect();
-        MailNet { fetch, blocked: AtomicUsize::new(0), trackers, dropped: AtomicUsize::new(0) }
+        MailNet { fetch, parts, blocked: AtomicUsize::new(0), trackers, dropped: AtomicUsize::new(0) }
     }
 
     fn is_tracker(&self, url: &str) -> bool {
@@ -158,6 +165,7 @@ impl NetProvider for MailNet {
         let url = request.url.as_str().to_string();
         let bytes = match request.url.scheme() {
             "data" => decode_data_url(&url),
+            "cid" => self.parts.as_ref().and_then(|parts| parts(&url)),
             "http" | "https" if request.url.host_str() == Some(BASE_HOST) => None,
             "http" | "https" if self.is_tracker(&url) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -290,7 +298,7 @@ impl MailDocument {
     /// Parse and lay out in one look: dark (app stylesheet, dark scheme) or
     /// paper (browser defaults, light scheme)
     fn build(html: &str, opts: &RenderOptions, paper: bool) -> MailDocument {
-        let net = Arc::new(MailNet::new(opts.fetch.clone(), html));
+        let net = Arc::new(MailNet::new(opts.fetch.clone(), opts.parts.clone(), html));
         let mode = quirks::mode(html.strip_prefix(HTML_PREFIX).unwrap_or(html));
         let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet()];
         if !paper {
@@ -759,7 +767,7 @@ mod tests {
     use super::*;
 
     fn opts() -> RenderOptions {
-        RenderOptions { width: 400.0, scale: 1.0, fetch: None, appearance: Appearance::Adaptive }
+        RenderOptions { width: 400.0, scale: 1.0, fetch: None, parts: None, appearance: Appearance::Adaptive }
     }
 
     #[test]
@@ -1105,6 +1113,39 @@ mod tests {
         let p = worker.render(65, html.into(), original()).unwrap();
         assert_eq!(pixel(&p, 250, 5), [255, 0, 0, 255]);
         assert_eq!(pixel(&p, 350, 5), [0, 255, 0, 255]);
+    }
+
+    /// A `side`×`side` PNG of one colour
+    fn png(side: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(side, side, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn cid_images_come_from_the_message_parts_even_without_remote_content() {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let red = png(4, [255, 0, 0]);
+        let parts: Fetcher = Arc::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            (url == "cid:chart@x").then(|| red.clone())
+        });
+        let html = "<body style='margin:0'><img src='cid:chart@x' width=40 height=40 style='display:block'>\
+            <img src='cid:missing' width=40 height=40 style='display:block'></body>";
+        let worker = HtmlWorker::spawn();
+        let p = worker.render(90, html.into(), RenderOptions { parts: Some(parts), ..original() }).unwrap();
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, vec!["cid:chart@x".to_string(), "cid:missing".to_string()]);
+        // Remote content was not allowed and nothing remote was asked for
+        assert_eq!(p.blocked, 0);
+        assert_eq!(&pixel(&p, 20, 20)[..3], &[255, 0, 0]);
+        assert_ne!(&pixel(&p, 20, 60)[..3], &[255, 0, 0]);
+        // Without a parts fetcher a cid: image is simply missing
+        let p = worker.render(91, html.into(), original()).unwrap();
+        assert_ne!(&pixel(&p, 20, 20)[..3], &[255, 0, 0]);
     }
 
     #[test]

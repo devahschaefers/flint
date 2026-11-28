@@ -491,7 +491,7 @@ mod tests {
     use super::*;
 
     fn doc(html: &str) -> MailDocument {
-        let opts = RenderOptions { width: 400.0, scale: 2.0, fetch: None, appearance: Appearance::Original };
+        let opts = RenderOptions { width: 400.0, scale: 2.0, fetch: None, parts: None, appearance: Appearance::Original };
         MailDocument::new(html, &opts).unwrap()
     }
 
