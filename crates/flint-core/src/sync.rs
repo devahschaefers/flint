@@ -41,6 +41,9 @@ pub(crate) async fn fetch_messages(
     ids: &[String],
     metadata: bool,
 ) -> GResult<Vec<Option<ParsedMessage>>> {
+    if ids.len() > 1 {
+        api.prefetch(ids, metadata).await;
+    }
     let futs = ids.iter().cloned().map(|id| {
         let api = api.clone();
         async move {

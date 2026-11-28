@@ -10,9 +10,11 @@
 //! 'none' or zstd BLOBs, and `messages_fts` (contentless FTS5) is maintained
 //! by hand by every function that inserts, rewrites, or deletes a row.
 
+mod imap;
 mod messages;
 mod ops;
 
+pub use imap::*;
 pub use messages::*;
 pub use ops::*;
 
@@ -111,7 +113,7 @@ CREATE INDEX IF NOT EXISTS idx_ops_due ON ops(state, next_attempt_at);
 
 /// The CREATE ... IF NOT EXISTS block describing the current shape (db.ts SCHEMA)
 fn schema() -> String {
-    format!("{SCHEMA_TABLES}{FTS_DDL}{SCHEMA_OPS}")
+    format!("{SCHEMA_TABLES}{FTS_DDL}{SCHEMA_OPS}{}", imap::IMAP_DDL)
 }
 
 /// PRAGMA user_version this build writes
@@ -540,7 +542,7 @@ impl Db {
 
 const SETTINGS_PREFIX: &str = "setting:";
 
-const ACCOUNT_COLS: &str = "id, email, name, color, backfill_done";
+const ACCOUNT_COLS: &str = "id, email, name, color, backfill_done, provider";
 
 fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireAccount> {
     Ok(WireAccount {
@@ -549,6 +551,7 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireAccount> {
         name: r.get(2)?,
         color: r.get(3)?,
         backfill_done: r.get::<_, i64>(4)? == 1,
+        provider: r.get(5)?,
     })
 }
 

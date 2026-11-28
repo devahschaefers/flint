@@ -1,6 +1,8 @@
 //! Gmail REST v1: the [`GmailApi`]
 //! trait the sync engine and outbox code against, a hand-written reqwest
-//! client implementing it, and the message parsing pipeline.
+//! client implementing it, and the message parsing pipeline. IMAP accounts
+//! (iCloud) implement the same trait in `crate::imap`, translating labels,
+//! history and drafts to mailboxes, rescans and APPENDs.
 //!
 //! Errors are [`GmailError`] with the HTTP status (0 for transport errors),
 //! because callers branch on it: 404 means gone (or history expired), 429
@@ -117,6 +119,10 @@ pub trait GmailApi: Send + Sync {
     async fn find_draft_id_for_message(&self, message_id: &str) -> GResult<Option<String>>;
     async fn trash(&self, id: &str) -> GResult<()>;
     async fn untrash(&self, id: &str) -> GResult<()>;
+    /// A hint that these messages are about to be fetched one by one
+    /// (metadata, or in full), so a backend that can batch may fetch them
+    /// together now. Best effort: failures are left to the single fetches.
+    async fn prefetch(&self, _ids: &[String], _metadata: bool) {}
 }
 
 // ---------- REST client ----------

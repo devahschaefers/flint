@@ -21,6 +21,7 @@
 pub mod clock;
 pub mod db;
 pub mod google;
+pub mod imap;
 pub mod mime;
 pub mod notify;
 pub mod outbox;

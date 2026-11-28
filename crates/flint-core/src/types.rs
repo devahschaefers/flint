@@ -150,6 +150,8 @@ pub struct WireAccount {
     pub name: String,
     pub color: String,
     pub backfill_done: bool,
+    /// 'gmail', 'icloud', or 'imap'
+    pub provider: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
