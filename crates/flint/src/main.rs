@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod dev;
 mod http;
+mod images;
 mod single;
 mod theme;
 mod util;

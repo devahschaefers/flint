@@ -2,8 +2,11 @@
 //! thread and shown as an image. Unstyled mail gets the app's reading look
 //! from a user-agent stylesheet; mail that styles itself keeps its own design.
 //!
-//! Each body renders at its column width × (screen scale × zoom), again
-//! when that changes, and again when the reader loads remote images. Clicks
+//! Each body renders at its column width × (screen scale × zoom), and again
+//! when that changes. Remote images never hold up a render: the first one
+//! shows the message without the images it doesn't have yet, they are
+//! fetched in the background (`crate::images`), and the body renders again as
+//! they land. Clicks
 //! are hit-tested against the live document; only web links and mailto
 //! reach the OS.
 //!
@@ -17,12 +20,11 @@ use crate::app::*;
 use crate::theme::*;
 use crate::zoom::px;
 use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
-use flint_html::{Appearance, Fetcher, HtmlWorker, RenderOptions, PAPER_GROUND};
+use flint_html::{Appearance, HtmlWorker, RenderOptions, PAPER_GROUND};
 use gpui_kit::base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
-use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -55,6 +57,8 @@ pub struct HtmlBody {
     paper: bool,
     shown: Option<Target>,
     in_flight: Option<Target>,
+    /// Images it was missing have landed since: render again
+    stale: bool,
     failed: bool,
     pointer: Rc<Pointer>,
     /// This body's part in the window's text selection (made on first show)
@@ -103,6 +107,7 @@ impl HtmlBody {
             paper: false,
             shown: None,
             in_flight: None,
+            stale: false,
             failed: false,
             pointer: Rc::new(Pointer::default()),
             selection: None,
@@ -117,23 +122,6 @@ impl HtmlBody {
     pub fn failed(&self) -> bool {
         self.failed
     }
-}
-
-fn image_fetcher() -> Fetcher {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(15)))
-        .build()
-        .into();
-    Arc::new(move |url: &str| {
-        let lower = url.to_ascii_lowercase();
-        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-            return None;
-        }
-        let mut res = agent.get(url).call().ok()?;
-        let mut bytes = Vec::new();
-        res.body_mut().as_reader().take(16 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    })
 }
 
 /// vello_cpu's premultiplied RGBA → GPUI's straight BGRA frame
@@ -163,19 +151,17 @@ impl FlintApp {
     fn ensure_html(&mut self, key: &str, target: Target, cx: &mut Context<Self>) {
         let worker = self.html.clone();
         let Some(body) = self.html_body_mut(key) else { return };
-        if body.failed || body.in_flight.is_some() || body.shown.is_some_and(|s| s.close_to(&target)) {
+        if body.failed || body.in_flight.is_some() || (!body.stale && body.shown.is_some_and(|s| s.close_to(&target))) {
             return;
         }
         body.in_flight = Some(target);
+        body.stale = false;
         let (doc_id, html) = (body.doc_id, body.html.clone());
         let key = key.to_string();
+        let misses = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let fetch = target.allow_images.then(|| crate::images::fetcher(misses.clone()));
         let task = cx.background_spawn(async move {
-            let opts = RenderOptions {
-                width: target.width,
-                scale: target.scale,
-                fetch: target.allow_images.then(image_fetcher),
-                appearance: Appearance::Adaptive,
-            };
+            let opts = RenderOptions { width: target.width, scale: target.scale, fetch, appearance: Appearance::Adaptive };
             worker.render(doc_id, html.to_string(), opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
                 (image, p.height, p.content_width, p.paper, p.lines)
@@ -209,8 +195,43 @@ impl FlintApp {
                 cx.notify();
             })
             .ok();
+            let missed: Vec<String> = misses.lock().unwrap().drain().collect();
+            if !missed.is_empty() {
+                Self::await_images(this, key, missed, cx).await;
+            }
         })
         .detach();
+    }
+
+    /// Fetch the images a render went without and mark the body stale as
+    /// they land: the first of a burst plus whatever follows within a short
+    /// wait, so a message fills in over a few renders rather than one per
+    /// image or one after the slowest
+    async fn await_images(this: WeakEntity<Self>, key: String, urls: Vec<String>, cx: &mut AsyncApp) {
+        use futures::{FutureExt, StreamExt};
+        const BATCH: std::time::Duration = std::time::Duration::from_millis(120);
+        let mut landed = crate::images::fetch(urls);
+        while landed.next().await.is_some() {
+            let mut closed = false;
+            let mut timer = std::pin::pin!(cx.background_executor().timer(BATCH).fuse());
+            loop {
+                futures::select_biased! {
+                    next = landed.next() => if next.is_none() { closed = true; break },
+                    _ = timer => break,
+                }
+            }
+            let alive = this
+                .update(cx, |this, cx| {
+                    let Some(body) = this.html_body_mut(&key) else { return false };
+                    body.stale = true;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if closed || !alive {
+                return;
+            }
+        }
     }
 
     /// The rendered body, or None while its first render is in flight (the
