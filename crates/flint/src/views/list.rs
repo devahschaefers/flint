@@ -527,6 +527,7 @@ impl FlintApp {
             .flex_shrink_0()
             .items_center()
             .gap(px(8.))
+            .when(t.has_attachments, |d| d.child(svg().path("icons/paperclip.svg").size(px(12.)).flex_shrink_0().text_color(c(META))))
             .when(flagged, |d| d.child(div().text_size(px(9.)).text_color(c(META)).child("◆")))
             .when(unread, |d| d.child(div().size(px(6.)).rounded_full().bg(c(ACCENT))))
             .child(div().whitespace_nowrap().text_size(px(12.)).text_color(c(META)).child(short_date(t.latest_date_ms)));

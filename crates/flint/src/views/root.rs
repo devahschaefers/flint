@@ -208,6 +208,7 @@ impl FlintApp {
         // Sit above the outbox banner when both are up
         let lifted = self.outbox.iter().any(|op| op.kind != OpKind::Send);
         let undo = toast.undo.clone();
+        let action = toast.action.clone().unwrap_or_else(|| "Undo".into());
         Some(
             div()
                 .absolute()
@@ -224,7 +225,7 @@ impl FlintApp {
                         .when_some(undo, |d, undo| {
                             d.child(pill_button(
                                 "toast-undo",
-                                "Undo",
+                                action,
                                 true,
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     undo(this, window, cx);

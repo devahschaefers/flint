@@ -3,6 +3,7 @@
 
 mod app;
 mod assets;
+mod attachments;
 mod dev;
 mod http;
 mod images;

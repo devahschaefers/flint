@@ -6,14 +6,19 @@ UI without touching a real mailbox:
     python3 crates/flint/dev/seed_demo.py /tmp/flint-demo.db
     FLINT_DB=/tmp/flint-demo.db cargo run -p flint
 
-Same schema as the real store (user_version 4). The accounts have no
-credentials, so sync logs an error per account and does nothing else.
+Same schema as the real store (user_version 5). The accounts have no
+credentials, so sync logs an error per account and does nothing else, and
+downloading an attachment fails (shown as such). The one inline image is
+put in the attachment cache next to the database, so it renders.
 Everything here is fictional.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
+import struct
+import zlib
 import sys
 import time
 import uuid
@@ -37,6 +42,7 @@ CREATE TABLE IF NOT EXISTS messages (
   category TEXT NOT NULL DEFAULT 'people', important INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'synced', send_after INTEGER, send_error TEXT,
   body_codec TEXT NOT NULL DEFAULT 'none', body_state TEXT NOT NULL DEFAULT 'full',
+  att_count INTEGER,
   thread_key TEXT GENERATED ALWAYS AS (COALESCE(thread_id, message_id_hdr)) VIRTUAL,
   UNIQUE(account_id, gmail_id), UNIQUE(account_id, message_id_hdr)
 );
@@ -46,6 +52,15 @@ CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id
 CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_body_codec ON messages(body_codec);
 CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC) WHERE body_state = 'missing';
+CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
+  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS attachments (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
+  part_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream', size INTEGER NOT NULL DEFAULT 0,
+  content_id TEXT, disposition TEXT, inline INTEGER NOT NULL DEFAULT 0, fetch_id TEXT, encoding TEXT,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   subject, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS ops (
@@ -115,12 +130,49 @@ QUOTED = """<div dir="ltr">Sounds good, Thursday at 6 works for me. I'll bring t
 """
 
 
+CHART_HTML = """<p>Hi Alex,</p>
+<p>Here is where sign-ups landed this quarter. The full numbers are in the attached sheet.</p>
+<p><img src="cid:signups-chart@northwind.example" width="320" height="160" alt="Sign-ups by month"></p>
+<p>— Dana</p>"""
+
+
+def png(width: int, height: int, pixel) -> bytes:
+    """A PNG drawn by pixel(x, y) -> (r, g, b), no imaging library needed"""
+    rows = b"".join(b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+
+
+def chart() -> bytes:
+    """Six bars on a white card"""
+    heights = [0.35, 0.5, 0.45, 0.7, 0.8, 0.95]
+    w, h = 320, 160
+
+    def pixel(x, y):
+        bar, offset = divmod(x - 20, 48)
+        if 0 <= bar < 6 and offset < 32 and y >= h - 16 - int(heights[bar] * (h - 32)) and y < h - 16:
+            return (0x6F, 0x9D, 0xF0)
+        if y == h - 16 and 12 <= x < w - 12:
+            return (0xB0, 0xB0, 0xB0)
+        return (0xFF, 0xFF, 0xFF)
+
+    return png(w, h, pixel)
+
+
+def short_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:20]
+
+
 def main(path: str) -> None:
     if os.path.exists(path):
         os.remove(path)
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
-    db.execute("PRAGMA user_version = 4")
+    db.execute("PRAGMA user_version = 5")
     db.execute("PRAGMA journal_mode = WAL")
     accounts = [
         ("acct-personal", ME["address"], ME["name"], "#4E9BF5"),
@@ -137,7 +189,7 @@ def main(path: str) -> None:
 
     def msg(acct, thread, frm, to, subject, ago, body, folder="inbox", seen=False, flagged=False,
             important=False, category="people", html=None, state="synced", cc=None, gmail=True,
-            send_error=None, reply_to=None):
+            send_error=None, reply_to=None, atts=(), snippet=None):
         seq[0] += 1
         n = seq[0]
         hdr = f"<demo-{n}-{uuid.uuid4().hex[:8]}@example.com>"
@@ -145,13 +197,29 @@ def main(path: str) -> None:
         cur = db.execute(
             """INSERT INTO messages (account_id, gmail_id, thread_id, message_id_hdr, refs, from_name, from_addr,
                to_json, cc_json, reply_to_json, subject, date, snippet, body_text, body_html, folder, seen, flagged,
-               category, important, state, send_error)
-               VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               category, important, state, send_error, att_count)
+               VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (acct, f"gm{n}" if gmail else None, thread if gmail else None, hdr, frm.get("name"), frm["address"],
              json.dumps([mailbox(t) for t in to]), json.dumps([mailbox(t) for t in (cc or [])]),
-             json.dumps(reply_to) if reply_to else None, subject, NOW - ago, body[:140].replace("\n", " "),
-             body, html, folder, int(seen), int(flagged), category, int(important), state, send_error),
+             json.dumps(reply_to) if reply_to else None, subject, NOW - ago,
+             body[:140].replace("\n", " ") if snippet is None else snippet,
+             body, html, folder, int(seen), int(flagged), category, int(important), state, send_error,
+             sum(1 for a in atts if not a.get("inline"))),
         )
+        for i, a in enumerate(atts):
+            db.execute(
+                """INSERT INTO attachments (message_id, idx, part_id, filename, mime_type, size, content_id,
+                   disposition, inline, fetch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (cur.lastrowid, i, str(i + 1), a.get("name", ""), a["mime"], a.get("size", 0), a.get("cid"),
+                 "inline" if a.get("inline") else "attachment", int(bool(a.get("inline"))), f"demo-att-{n}-{i}"),
+            )
+            if a.get("cached") is not None:
+                # Where the app's download cache keeps it (flint-core attachments::cache_path)
+                name = a.get("name") or "image.png"
+                where = os.path.join(os.path.splitext(path)[0] + ".attachments", short_hash(acct), short_hash(f"gm{n}"), str(i))
+                os.makedirs(where, exist_ok=True)
+                with open(os.path.join(where, name), "wb") as f:
+                    f.write(a["cached"])
         db.execute("INSERT INTO messages_fts (rowid, subject, body) VALUES (?, ?, ?)", (cur.lastrowid, subject, body))
         return hdr
 
@@ -193,6 +261,25 @@ def main(path: str) -> None:
         seen=True, important=True)
     msg(P, "t-games", jake, [ME], "Re: Board games Thursday?", 100 * 60 * 1000,
         "Sounds good, Thursday at 6 works for me.", important=True, html=QUOTED)
+
+    # Attachments: files under a short note, a message that is only its
+    # attachments, an inline chart (cid:) beside a file
+    msg(W, "t-deck", dana, [WORK], "Q3 planning deck + budget", 30 * 60 * 1000,
+        "Both attached. The deck still needs the hiring slide; the budget is final.", important=True,
+        atts=[{"name": "Q3 planning — Northwind platform team (final, v3).pptx",
+               "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "size": 4_812_330},
+              {"name": "Budget 2027.xlsx", "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+               "size": 48_210},
+              {"name": "notes.txt", "mime": "text/plain", "size": 912}])
+    msg(P, "t-scan", lee, [ME], "Receipt", 3 * H, "", snippet="", important=True,
+        atts=[{"name": "receipt-fuji-x100.pdf", "mime": "application/pdf", "size": 182_400},
+              {"name": "", "mime": "image/jpeg", "size": 2_301_552}])
+    msg(W, "t-chart", dana, [WORK], "Sign-ups by month", 5 * H,
+        "Here is where sign-ups landed this quarter. The full numbers are in the attached sheet.",
+        important=True, html=CHART_HTML,
+        atts=[{"name": "chart.png", "mime": "image/png", "size": 2_048, "cid": "signups-chart@northwind.example",
+               "inline": True, "cached": chart()},
+              {"name": "signups-q3.csv", "mime": "text/csv", "size": 3_400}])
 
     # Bundles: notifications, people, invites
     for i, (who, subj) in enumerate([

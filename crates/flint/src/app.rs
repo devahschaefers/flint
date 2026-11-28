@@ -146,6 +146,8 @@ pub struct Toast {
     pub id: u64,
     pub text: SharedString,
     pub undo: Option<Handler>,
+    /// The action button's label ("Undo" when None)
+    pub action: Option<SharedString>,
 }
 
 pub enum MenuEntry {
@@ -252,6 +254,8 @@ pub struct FlintApp {
     /// The row the pointer rests on, and which rest it is
     pub warm_hover: Option<(ThreadRef, u64)>,
     pub warm_seq: u64,
+    /// Attachment downloads under way or failed (see attachments.rs)
+    pub attachment_jobs: std::collections::HashMap<crate::attachments::AttKey, crate::attachments::AttJob>,
     zoom_save: Option<Task<()>>,
 
     pub page: PageState,
@@ -314,6 +318,7 @@ impl FlintApp {
             warm: Vec::new(),
             warm_hover: None,
             warm_seq: 0,
+            attachment_jobs: Default::default(),
             zoom_save: None,
             page: PageState::List(ListPage::new()),
             search: None,
@@ -928,9 +933,20 @@ impl FlintApp {
     // ---------- toast ----------
 
     pub fn show_toast(&mut self, text: impl Into<SharedString>, undo: Option<Handler>, cx: &mut Context<Self>) {
+        self.show_toast_with(text, None, undo, cx);
+    }
+
+    /// A toast whose button says `action` (e.g. "Show") rather than "Undo"
+    pub fn show_toast_with(
+        &mut self,
+        text: impl Into<SharedString>,
+        action: Option<SharedString>,
+        undo: Option<Handler>,
+        cx: &mut Context<Self>,
+    ) {
         self.toast_seq += 1;
         let id = self.toast_seq;
-        self.toast = Some(Toast { id, text: text.into(), undo });
+        self.toast = Some(Toast { id, text: text.into(), undo, action });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(TOAST_MS)).await;
             this.update(cx, |this, cx| {

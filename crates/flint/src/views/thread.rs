@@ -1,6 +1,8 @@
 //! One conversation, fetched whole when opened (missing bodies pulled from
 //! Gmail first) and re-fetched on every mail change. Older messages fold to
-//! one line; HTML bodies load their remote images. The reply composer at the
+//! one line; HTML bodies load their remote images and their inline (`cid:`)
+//! ones, and each message's files show as chips under its body
+//! (`crate::attachments`). The reply composer at the
 //! end has three layers: a quiet pill, a docked card (drag-resizable), and
 //! fullscreen.
 
@@ -19,6 +21,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
+use crate::attachments::MessageParts;
 use crate::views::mailview::{release, HtmlBody};
 use flint_html::HtmlWorker;
 use std::collections::{HashMap, HashSet};
@@ -329,10 +332,11 @@ impl FlintApp {
             )
             .child(div().flex_shrink_0().text_size(px(12.)).text_color(c(LABEL)).child(short_date(m.date_ms)));
 
-        let body: AnyElement = match &m.body_html {
+        let chips = self.attachment_chips(i, m, cx);
+        let body: Option<AnyElement> = match &m.body_html {
             Some(html) => {
                 if let Some(t) = self.thread_mut() {
-                    t.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html));
+                    t.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
                 }
                 let rendered = self.html_body(&key, selection_order(i), true, window, cx);
                 let failed = self.thread().and_then(|t| t.html.get(&key)).is_some_and(|b| b.failed());
@@ -342,11 +346,12 @@ impl FlintApp {
                     None if failed => html_view(("html", i), sanitize_for_display(html, true).html).into_any_element(),
                     None => self.html_placeholder().into_any_element(),
                 };
-                div().mt(px(10.)).child(content).into_any_element()
+                Some(div().mt(px(10.)).child(content).into_any_element())
             }
             None => {
                 let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
-                div().mt(px(10.)).child(plain_body(i, text)).into_any_element()
+                // A message that is only its attachments shows just the chips
+                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(10.)).child(plain_body(i, text)).into_any_element())
             }
         };
 
@@ -356,7 +361,7 @@ impl FlintApp {
             .mt(px(22.))
             .when(!first, |d| d.border_t_1().border_color(c(LINE)).pt(px(20.)))
             .child(avatar(id.initials.clone(), if own { BUTTON_HOVER } else { id.color }, 28.))
-            .child(div().min_w_0().flex_1().child(header).child(body))
+            .child(div().min_w_0().flex_1().child(header).children(body).children(chips))
             .into_any_element()
     }
 
@@ -365,7 +370,11 @@ impl FlintApp {
         let id = self.contacts.resolve(&m.from);
         let own = self.is_own_address(&m.from.address);
         let key = message_key(m);
-        let first_line = first_paragraph(if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text });
+        let mut first_line = first_paragraph(if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text });
+        let files: Vec<String> = m.file_attachments().map(|a| a.display_name()).collect();
+        if first_line.trim().is_empty() && !files.is_empty() {
+            first_line = files.join(", ");
+        }
         div()
             .id(("collapsed", i))
             .mx(px(-12.))

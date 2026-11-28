@@ -6,7 +6,9 @@
 //! when that changes. Remote images never hold up a render: the first one
 //! shows the message without the images it doesn't have yet, they are
 //! fetched in the background (`crate::images`), and the body renders again as
-//! they land. Clicks
+//! they land. Images sent inside the message (`cid:` parts) work the same
+//! way through the attachment cache (`crate::attachments`), whether or not
+//! remote images are allowed. Clicks
 //! are hit-tested against the live document; only web links and mailto
 //! reach the OS.
 //!
@@ -17,6 +19,7 @@
 //! Double and triple clicks select a word or a paragraph the same way.
 
 use crate::app::*;
+use crate::attachments::MessageParts;
 use crate::theme::*;
 use crate::zoom::px;
 use flint_core::{ThreadRef, WireMessage};
@@ -63,6 +66,8 @@ impl Target {
 pub struct HtmlBody {
     doc_id: u64,
     html: Arc<str>,
+    /// The message's parts, for its `cid:` images
+    parts: Option<Arc<MessageParts>>,
     image: Option<Arc<RenderImage>>,
     /// Rendered content height, CSS px
     height: f32,
@@ -116,6 +121,7 @@ impl HtmlBody {
         HtmlBody {
             doc_id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
             html: html.into(),
+            parts: None,
             image: None,
             height: 0.0,
             content_width: 0.0,
@@ -136,6 +142,20 @@ impl HtmlBody {
 
     pub fn failed(&self) -> bool {
         self.failed
+    }
+
+    /// The parts its `cid:` images come from. They can arrive after the body
+    /// first rendered (attachments of older mail are filled on open): then it
+    /// renders again with them.
+    pub fn set_parts(&mut self, parts: Option<Arc<MessageParts>>) {
+        if self.parts == parts {
+            return;
+        }
+        let had = self.parts.is_some();
+        self.parts = parts;
+        if self.parts.is_some() && (had || self.shown.is_some() || self.in_flight.is_some()) {
+            self.stale = true;
+        }
     }
 }
 
@@ -165,6 +185,7 @@ impl FlintApp {
     /// Kick a render when the body is missing or stale for `target`
     fn ensure_html(&mut self, key: &str, target: Target, cx: &mut Context<Self>) {
         let worker = self.html.clone();
+        let engine = self.engine.clone();
         let Some(body) = self.html_body_mut(key) else { return };
         if body.failed || body.in_flight.is_some() || (!body.stale && body.shown.is_some_and(|s| s.close_to(&target))) {
             return;
@@ -175,8 +196,11 @@ impl FlintApp {
         let key = key.to_string();
         let misses = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let fetch = target.allow_images.then(|| crate::images::fetcher(misses.clone()));
+        let message_parts = body.parts.clone();
+        let part_misses = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let parts = message_parts.clone().map(|p| crate::attachments::parts_fetcher(engine.clone(), p, part_misses.clone()));
         let task = cx.background_spawn(async move {
-            let opts = RenderOptions { width: target.width, scale: target.scale, fetch, appearance: Appearance::Adaptive };
+            let opts = RenderOptions { width: target.width, scale: target.scale, fetch, parts, appearance: Appearance::Adaptive };
             worker.render(doc_id, html.to_string(), opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
                 (image, p.height, p.content_width, p.paper, p.lines)
@@ -210,12 +234,38 @@ impl FlintApp {
                 cx.notify();
             })
             .ok();
+            let missed_parts: Vec<String> = part_misses.lock().unwrap().drain().collect();
+            if let (Some(p), false) = (message_parts, missed_parts.is_empty()) {
+                let fetched = cx.background_spawn(async move { crate::attachments::download_inline(&engine, &p, &missed_parts) });
+                let (this, key) = (this.clone(), key.clone());
+                cx.spawn(async move |cx| {
+                    if fetched.await {
+                        this.update(cx, |this, cx| this.images_landed(&key, cx)).ok();
+                    }
+                })
+                .detach();
+            }
             let missed: Vec<String> = misses.lock().unwrap().drain().collect();
             if !missed.is_empty() {
                 Self::await_images(this, key, missed, cx).await;
             }
         })
         .detach();
+    }
+
+    /// Images a body went without have landed: render it again (now, if it
+    /// is laid out ahead off screen; otherwise when it is next drawn)
+    fn images_landed(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(body) = self.html_body_mut(key) else { return false };
+        body.stale = true;
+        let target = body.shown.or(body.in_flight);
+        if self.is_warm(key) {
+            if let Some(target) = target {
+                self.ensure_html(key, target, cx);
+            }
+        }
+        cx.notify();
+        true
     }
 
     /// Fetch the images a render went without and mark the body stale as
@@ -235,22 +285,9 @@ impl FlintApp {
                     _ = timer => break,
                 }
             }
-            let alive = this
-                .update(cx, |this, cx| {
-                    let Some(body) = this.html_body_mut(&key) else { return false };
-                    body.stale = true;
-                    // Off screen (warmed from the list): nothing will draw it,
-                    // so render it again now, ready for when it opens
-                    let target = body.shown.or(body.in_flight);
-                    if this.is_warm(&key) {
-                        if let Some(target) = target {
-                            this.ensure_html(&key, target, cx);
-                        }
-                    }
-                    cx.notify();
-                    true
-                })
-                .unwrap_or(false);
+            // Off screen (warmed from the list): nothing will draw it, so it
+            // renders again now, ready for when it opens
+            let alive = this.update(cx, |this, cx| this.images_landed(&key, cx)).unwrap_or(false);
             if closed || !alive {
                 return;
             }
@@ -320,7 +357,7 @@ impl FlintApp {
                 for m in messages.iter().skip(n.saturating_sub(2)) {
                     if let Some(html) = &m.body_html {
                         let key = crate::views::thread::message_key(m);
-                        w.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html));
+                        w.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
                         keys.push(key);
                     }
                 }
