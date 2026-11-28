@@ -314,6 +314,11 @@ impl ImapClient {
 
     async fn scan_all(&self, c: &mut Conn, initial: bool) -> GResult<()> {
         let listed = c.list().await?;
+        // A listing without INBOX is a server hiccup, not an empty account:
+        // acting on it would forget (and then re-download) every message
+        if !listed.iter().any(|m| m.name.eq_ignore_ascii_case("INBOX")) {
+            return Err(GmailError::new(503, "IMAP server listed no INBOX"));
+        }
         let assigned = mailboxes::assign_roles(&listed);
         let stored = self.db.imap_mailboxes(&self.account_id).map_err(db_err)?;
         for s in &stored {
@@ -1031,6 +1036,11 @@ impl ImapClient {
                 }
             }
         }
+        // The draft this was sent from carries the same Message-ID: it's done
+        let roles = self.roles()?;
+        let drafts: Vec<ImapCopy> =
+            self.copies(key)?.into_iter().filter(|x| roles.get(&x.mailbox) == Some(&Role::Drafts)).collect();
+        self.expunge_copies(c, &drafts).await?;
         if !filed {
             self.append_to(c, Role::Sent, "(\\Seen)", raw, key).await?;
         }

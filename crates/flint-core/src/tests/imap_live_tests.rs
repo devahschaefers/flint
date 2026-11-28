@@ -243,24 +243,25 @@ fn imap_live_add_backfill_act_send_and_delta() {
     // ---- send a reply: SMTP out, copy in Sent, threaded, parent answered ----
     let ms = messages(&t, &id);
     let root = by_hdr(&ms, "<root@test>").clone();
-    let sent_hdr = engine
-        .queue_send(
-            LocalMessageInput {
-                account_id: id.clone(),
-                message_id_hdr: None,
-                to: vec![mb(&friend)],
-                cc: vec![],
-                subject: "Re: Plans".into(),
-                text: "Friday works.".into(),
-                html: Some("<p>Friday works.</p>".into()),
-                in_reply_to: Some("<root@test>".into()),
-                references: vec!["<root@test>".into()],
-                thread_id: root.thread_id.clone(),
-                category: None,
-            },
-            T0,
-        )
-        .unwrap();
+    // Written as a draft first (pushed to Drafts), then sent from it
+    let reply_input = |hdr: Option<String>| LocalMessageInput {
+        account_id: id.clone(),
+        message_id_hdr: hdr,
+        to: vec![mb(&friend)],
+        cc: vec![],
+        subject: "Re: Plans".into(),
+        text: "Friday works.".into(),
+        html: Some("<p>Friday works.</p>".into()),
+        in_reply_to: Some("<root@test>".into()),
+        references: vec!["<root@test>".into()],
+        thread_id: root.thread_id.clone(),
+        category: None,
+    };
+    let draft_hdr = engine.save_draft(reply_input(None)).unwrap();
+    drain();
+    assert_eq!(rt().block_on(server_state(&mut probe))["Drafts"].len(), 1);
+    let sent_hdr = engine.queue_send(reply_input(Some(draft_hdr.clone())), T0).unwrap();
+    assert_eq!(sent_hdr, draft_hdr);
     drain();
     let ms = messages(&t, &id);
     let sent = by_hdr(&ms, &sent_hdr);
@@ -270,6 +271,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let state = rt().block_on(server_state(&mut probe));
     assert_eq!(ids_in_state(&state, "Sent Messages"), vec![sent_hdr.clone()]);
     assert!(flags_of_state(&state, "INBOX", "<root@test>").contains(&"Answered".to_string()));
+    assert!(state["Drafts"].is_empty(), "the draft it was sent from is gone: {state:?}");
     let mut friend_probe = rt().block_on(conn::connect(&friend_cfg, &friend, PASSWORD)).unwrap();
     let friend_state = rt().block_on(server_state(&mut friend_probe));
     assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.clone()]);
