@@ -130,6 +130,12 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**High** — GPUI app: HTML mail with remote images took seconds to appear. Each render
+  fetched every image itself, one at a time on the render thread, before painting anything,
+  and the adaptive look fetched them all again for each layout (24–60 images per message is
+  typical). 30 images at 200 ms each: 7.9 s blank.~~ Renders take images from a session
+  cache or go without, and the misses are fetched 8 at a time, re-rendering as they land:
+  the same message shows in 0.7 s and is complete at 1.2 s. `426549d`
 - ~~**High** — GPUI app: mail that references a resource by a relative or scheme-relative
   URL (`/etc.clientlibs/main.min.css`, `//fonts.googleapis.com/css?...`) panics Blitz in
   `BaseDocument::resolve_url`, because the document has no base URL (it ends up a `data:`
