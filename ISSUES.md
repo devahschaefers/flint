@@ -72,10 +72,22 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   text/html part on send; there is no live formatting and no selection bubble menu. Drafts
   saved as rich HTML by older builds are converted back to Markdown on open (lossy for markup
   the converter doesn't know). `crates/flint/src/views/editor.rs`, `util/mailhtml.rs`.
-- **Medium** — GPUI app: HTML bodies are painted images (Blitz → pixels), so their text
-  can't be selected or copied, links show no pointer cursor or hover state, and there is no
-  find-in-message. Hit-testing already works (clicks open links), so selection is the next
-  step. `crates/flint/src/views/mailview.rs`, `crates/flint-html`.
+- ~~**Medium** — GPUI app: HTML bodies are painted images (Blitz → pixels), so their text
+  can't be selected or copied, links show no pointer cursor or hover state.~~ `5b92908`
+  (plain-text bodies weren't selectable either; they are now).
+- **Medium** — GPUI app: there is no find-in-message (⌘F) for any body, HTML or plain.
+  `crates/flint/src/views/mailview.rs`, `crates/flint-html/src/select.rs` (the flows it
+  builds already hold every visible line of text and where it is).
+- **Low** — HTML mail selection: a drag after a double or triple click extends by
+  character, not by word or paragraph as in a browser (the window selection only knows
+  word units for text it lays out itself). A caret inside an inline block (a button) counts
+  as at the block's place in its line when the selection runs past it, so the whole button
+  text is taken. The highlight is a translucent layer over the painted text, not behind it.
+  `crates/flint/src/views/mailview.rs`, `crates/flint-html/src/select.rs`.
+- **Low** — HTML mail selection: in 3 of 398 sample messages a few words of copied text come
+  out in a different place than in Chromium's `innerText`, likely table-cell order in
+  layout tables (9ca7de2ff56d83b6, 4aa2dcb5fd4da286, 4c0f334bddcbc4e4). Hidden preheader
+  text (`font-size:0; max-height:0`) is left out on purpose, where `innerText` keeps it.
 - **Low** — GPUI app: unsent reply text is kept per conversation only while the app runs;
   quitting loses it (saving it as a Gmail draft would fix that). Sideways scrolling in wide
   mail is checked with an injected wheel event, since computer use can't send horizontal
