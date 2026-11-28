@@ -127,6 +127,20 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   `crates/flint-core/src/outbox.rs`.
 - **Low** — The reply composer never shows who it is replying to until sent.
   `crates/flint/src/views/thread.rs`.
+- **Low** — IMAP accounts: a message another client moves while a delta is scanning (after
+  its new mailbox was scanned, before its old one) looks deleted for one delta and comes
+  back with the next, bodies re-downloaded. Harmless but wasteful.
+  `crates/flint-core/src/imap/delta.rs`.
+- **Low** — IMAP accounts: if the app dies after SMTP accepted a message but before its copy
+  reached Sent, crash recovery finds no copy and sends it again (Gmail's send-and-file is
+  one call). `crates/flint-core/src/imap/mod.rs` (`send`, `file_sent`).
+- **Low** — IMAP accounts: un-trashing puts mail back in the inbox; Gmail restores the labels
+  it had, but IMAP keeps no record of where a message was before Trash.
+  `crates/flint-core/src/imap/mod.rs` (`untrash`).
+- **Low** — IMAP accounts: the first scan of a large account fetches the Message-ID of every
+  message (about 200 bytes each) before the list fills; on iCloud-sized mailboxes that may
+  take a minute with nothing visible yet. Page the first scan newest-first.
+  `crates/flint-core/src/imap/mod.rs` (`ensure_anchored`).
 
 ## Fixed
 

@@ -42,5 +42,20 @@ delta). Still open, roughly in order:
   j/k navigation, and the next/previous conversation while one is open.
 - Attachments: parts are skipped entirely; store metadata + on-demand download to disk.
 - \Answered flag: Gmail doesn't expose it via labels; derive from own replies in-thread.
-- iCloud account support: IMAP adapter + app-specific password auth behind the same
-  account interface.
+- iCloud account support: landed. IMAP/SMTP behind the same `GmailApi` interface
+  (`crates/flint-core/src/imap/`), app-specific password sealed like a refresh token,
+  "Add iCloud account" in Settings. Follow-ups:
+  - Confirm against a real iCloud account (nothing here has talked to Apple): which LOGIN
+    name works (name part vs full address; both are tried), SPECIAL-USE/CONDSTORE/MOVE
+    support, whether smtp.mail.me.com files sent mail in "Sent Messages" by itself (we look
+    for 4 s, then APPEND), how "Server Unavailable" NOs behave under load, and how many
+    connections iCloud allows (pool of 3).
+  - IDLE on INBOX for near-instant new mail (60 s poll now).
+  - Without CONDSTORE every delta re-fetches UID+FLAGS of every mailbox; use
+    CHANGEDSINCE/QRESYNC where offered, and UID ranges otherwise, for big mailboxes.
+  - \Answered from the server into `messages.answered` (we set it on the parent when
+    replying, but don't read it back); same for `$Junk`/`$NotJunk` keywords.
+  - Other IMAP providers: the config is generic (host/port/security per account); add
+    presets (Fastmail, Outlook.com with OAuth, …) and a manual-settings form.
+  - Off macOS there is no keychain, so secrets (Gmail refresh tokens, and now app-specific
+    passwords) are stored `plain:` in the database; use the Secret Service on Linux.

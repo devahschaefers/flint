@@ -427,22 +427,6 @@ impl FlintApp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::validate_icloud;
-
-    #[test]
-    fn icloud_form_checks_before_asking_apple() {
-        assert!(validate_icloud("emily@icloud.com", "abcd-efgh-ijkl-mnop").is_ok());
-        assert!(validate_icloud(" emily@me.com ", "x").is_ok());
-        assert!(validate_icloud("emily", "pw").unwrap_err().contains("full iCloud email"));
-        assert!(validate_icloud("emily@icloud", "pw").is_err());
-        assert!(validate_icloud("@icloud.com", "pw").is_err());
-        assert!(validate_icloud("em ily@icloud.com", "pw").is_err());
-        assert!(validate_icloud("emily@icloud.com", "  ").unwrap_err().contains("app-specific password"));
-    }
-}
-
 fn group_thousands(n: i64) -> String {
     let s = n.abs().to_string();
     let mut out = String::new();
@@ -456,5 +440,21 @@ fn group_thousands(n: i64) -> String {
         format!("-{out}")
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_icloud;
+
+    #[test]
+    fn icloud_form_checks_before_asking_apple() {
+        assert!(validate_icloud("emily@icloud.com", "abcd-efgh-ijkl-mnop").is_ok());
+        assert!(validate_icloud(" emily@me.com ", "x").is_ok());
+        assert!(validate_icloud("emily", "pw").unwrap_err().contains("full iCloud email"));
+        assert!(validate_icloud("emily@icloud", "pw").is_err());
+        assert!(validate_icloud("@icloud.com", "pw").is_err());
+        assert!(validate_icloud("em ily@icloud.com", "pw").is_err());
+        assert!(validate_icloud("emily@icloud.com", "  ").unwrap_err().contains("app-specific password"));
     }
 }

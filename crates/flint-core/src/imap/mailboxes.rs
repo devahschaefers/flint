@@ -105,7 +105,7 @@ const NAMES: [(Role, &[&str]); 5] = [
 /// legacy iCloud stores that aren't mail
 const SKIP_NAMES: [&str; 1] = ["notes"];
 
-fn leaf<'a>(m: &'a ListedMailbox) -> &'a str {
+fn leaf(m: &ListedMailbox) -> &str {
     match m.delimiter.as_deref().filter(|d| !d.is_empty()) {
         Some(d) => m.name.rsplit(d).next().unwrap_or(&m.name),
         None => &m.name,
