@@ -293,6 +293,7 @@ impl FlintApp {
     }
 
     fn warm_thread(&mut self, r: ThreadRef, target: Target, cx: &mut Context<Self>) {
+        log::debug!("[warm] {}", r.thread_key);
         if matches!(&self.page, PageState::Thread(t) if t.thread_ref == r) {
             return;
         }

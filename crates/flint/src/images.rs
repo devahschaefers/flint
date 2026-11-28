@@ -295,6 +295,7 @@ fn fetch_loop(agent: ureq::Agent) {
     loop {
         let (url, priority) = next_job(images);
         let bytes = get(&agent, &url);
+        log::debug!("[images] {priority:?} {} {url}", bytes.as_ref().map(|b| b.len()).unwrap_or(0));
         let h = hash(&url);
         let stored = bytes.and_then(|bytes| {
             // Fetched for a render: it is used. Ahead: unused until shown.
