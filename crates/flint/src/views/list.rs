@@ -224,8 +224,21 @@ impl FlintApp {
     fn thread_sections(&mut self, threads: &[WireThread], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let mut ix = 0;
-        for (bucket, items) in group_by_bucket(threads, |t| t.latest_date_ms) {
-            let mut section = div().child(section_label(bucket.label()));
+        let clearable = matches!(self.view, Screen::Inbox | Screen::Group(_));
+        let sections = group_by_bucket(threads, |t| t.latest_date_ms);
+        let last = sections.len().saturating_sub(1);
+        for (si, (bucket, items)) in sections.into_iter().enumerate() {
+            let refs: Vec<ThreadRef> = items.iter().filter(|t| can_mark_done(t)).map(|t| t.thread_ref()).collect();
+            // The last section may run on past what has been loaded so far
+            let open_ended = si == last;
+            let mut section = div().child(section_label(bucket.label()).when(clearable && !refs.is_empty(), |d| {
+                d.child(spacer()).child(text_action(
+                    ("section-done", si),
+                    "Mark all done",
+                    false,
+                    Box::new(cx.listener(move |this, _, _, cx| this.section_done(bucket, refs.clone(), open_ended, cx))),
+                ))
+            }));
             for thread in items {
                 section = section.child(self.thread_row(ix, thread, cx));
                 ix += 1;
@@ -724,6 +737,12 @@ fn thread_menu(r: ThreadRef, archived: bool, trash_or_spam: bool, movable: bool,
         entries.push(act("Move to Spam", ThreadAction::Spam, &r));
     }
     entries
+}
+
+/// Still in the inbox (not trash or spam), so "Done" applies, as on its row
+pub fn can_mark_done(t: &WireThread) -> bool {
+    let f = t.folders;
+    f.inbox > 0 && f.trash == 0 && f.spam == 0
 }
 
 pub fn empty_notice(text: impl Into<SharedString>) -> Div {

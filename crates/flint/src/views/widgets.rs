@@ -27,8 +27,18 @@ pub fn avatar(initials: impl Into<SharedString>, color: u32, size: f32) -> Div {
 }
 
 /// Quiet section label ("Today", "Yesterday"); whitespace above separates
+/// A row so a section can carry an action on the right ("Mark all done").
 pub fn section_label(label: impl Into<SharedString>) -> Div {
-    div().mt(px(28.)).mb(px(6.)).text_size(px(11.)).text_color(c(LABEL)).child(label.into())
+    div()
+        .mt(px(28.))
+        .mb(px(6.))
+        .flex()
+        .items_center()
+        .h(px(22.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(LABEL))
+        .child(label.into())
 }
 
 /// Small text action ("Mark all done", "Done", "Pin")

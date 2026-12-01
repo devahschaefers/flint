@@ -9,7 +9,9 @@
 
 use crate::util::identity::{address_key, parse_address_list, Contacts};
 use crate::util::mailhtml::{escape_html, markdown_to_html, markdown_to_text};
+use crate::util::dates::{date_bucket_at, DateBucket};
 use crate::views::compose::ComposerState;
+use crate::views::list::can_mark_done;
 use crate::views::search::SearchState;
 use crate::views::settings::SettingsState;
 use crate::views::thread::ThreadState;
@@ -871,6 +873,70 @@ impl FlintApp {
                 Err(err) => log::error!("archive group failed: {err:#}"),
             },
         );
+    }
+
+    /// "Mark all done" for one date section of the list. The loaded rows go
+    /// at once; when the section is the last one loaded, the rest of it is
+    /// found and cleared in the background, page by page.
+    pub fn section_done(&mut self, bucket: DateBucket, loaded: Vec<ThreadRef>, open_ended: bool, cx: &mut Context<Self>) {
+        if !self.connected() {
+            return;
+        }
+        let rest = match (&self.page, self.list_query()) {
+            (PageState::List(list), Some(view)) if open_ended && list.has_more => {
+                list.cursor.clone().map(|cursor| (view, cursor))
+            }
+            _ => None,
+        };
+        self.thread_action(loaded.clone(), ThreadAction::Archive, cx);
+        let Some((view, cursor)) = rest else {
+            self.all_done_toast(loaded, cx);
+            return;
+        };
+        let scope = self.scope();
+        self.bg(
+            cx,
+            move |engine| -> anyhow::Result<Vec<ThreadRef>> {
+                let now = chrono::Local::now();
+                let mut refs = Vec::new();
+                let mut cursor = Some(cursor);
+                while let Some(at) = cursor {
+                    let page = engine.store().list_threads(&ThreadQuery {
+                        account_id: scope.clone(),
+                        view: view.clone(),
+                        cursor: Some(at),
+                        limit: 200,
+                    })?;
+                    refs.extend(
+                        page.threads
+                            .iter()
+                            .filter(|t| date_bucket_at(t.latest_date_ms, now) == bucket && can_mark_done(t))
+                            .map(|t| t.thread_ref()),
+                    );
+                    cursor = page.next_cursor;
+                }
+                if !refs.is_empty() {
+                    engine.thread_action(&refs, ThreadAction::Archive)?;
+                }
+                Ok(refs)
+            },
+            move |this, result, cx| {
+                let mut all = loaded;
+                match result {
+                    Ok(rest) => all.extend(rest),
+                    Err(err) => log::error!("mark section done failed: {err:#}"),
+                }
+                this.all_done_toast(all, cx);
+            },
+        );
+    }
+
+    fn all_done_toast(&mut self, refs: Vec<ThreadRef>, cx: &mut Context<Self>) {
+        if refs.is_empty() {
+            return;
+        }
+        let undo: Handler = Rc::new(move |this, _, cx| this.thread_action(refs.clone(), ThreadAction::ToggleArchive, cx));
+        self.show_toast("All done", Some(undo), cx);
     }
 
     pub fn delete_draft(&mut self, account_id: String, hdr: String, cx: &mut Context<Self>) {
