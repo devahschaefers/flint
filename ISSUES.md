@@ -166,6 +166,12 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Medium** — GPUI app: "Mark all done" on a date section with more mail than was
+  loaded made rows vanish, come back and vanish again. The loaded rows hid by ref; the rest
+  of the section was found and archived in the background, and meanwhile infinite scroll
+  and the reloads after the first write showed it again.~~ A bulk clear hides every row its
+  rule covers (section and bucket, or category and its inbox bundle) until a reload that
+  started after its single write lands. `80d11b3`
 - ~~**High** — GPUI app: a row took a long time to leave the list after Done, so clearing
   mail by clicking Done quickly was impossible. The row went only after the archive write
   (queued behind sync on the database writer) and a full list reload (every loaded page,
