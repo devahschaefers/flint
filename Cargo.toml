@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/flint-core", "crates/flint-html", "crates/flint"]
+members = ["crates/flint-core", "crates/flint-html", "crates/flint", "xtask"]
+# Plain `cargo run` / `cargo build` stay about the app
+default-members = ["crates/flint-core", "crates/flint-html", "crates/flint"]
 exclude = ["vendor"]
 
 [workspace.package]

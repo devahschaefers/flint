@@ -5,6 +5,7 @@
 #   script/app            release build into /Applications
 #   script/app --fast     quicker rebuilds (Flint's own code less optimized)
 #   script/app --no-open  install without launching
+#   script/app --pull     git pull first (what `cargo app` does)
 #   script/app --to DIR   install somewhere else (default /Applications,
 #                         ~/Applications when that isn't writable)
 #
@@ -19,13 +20,15 @@ cd "$(dirname "$0")/.."
 
 profile=release
 open_after=1
+pull=0
 dest=/Applications
 while (($#)); do
   case "$1" in
     --fast) profile=fast ;;
     --no-open) open_after=0 ;;
+    --pull) pull=1 ;;
     --to) dest="$2"; shift ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see script/app --help)" >&2; exit 1 ;;
   esac
   shift
@@ -35,6 +38,11 @@ if [[ "$dest" == /Applications && ! -w /Applications ]]; then
 fi
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd -P)
+
+if ((pull)); then
+  echo "==> git pull"
+  git pull --ff-only || { echo "git pull failed (see above); nothing was built" >&2; exit 1; }
+fi
 
 bundle_id=dev.flint.Flint
 started=$(date +%s)

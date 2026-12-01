@@ -14,7 +14,8 @@ Only one copy runs at a time, since two outbox workers on one database could sen
 ## The Mac app
 
 ```bash
-script/app          # build, install /Applications/Flint.app and (re)launch it
+cargo app           # git pull, then build, install /Applications/Flint.app and (re)launch it
+script/app          # the same without the pull (for your own changes)
 script/app --fast   # quicker rebuilds while iterating; mail still renders at full speed
 ```
 
