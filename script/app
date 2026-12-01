@@ -34,6 +34,7 @@ if [[ "$dest" == /Applications && ! -w /Applications ]]; then
   dest="$HOME/Applications"
 fi
 mkdir -p "$dest"
+dest=$(cd "$dest" && pwd -P)
 
 bundle_id=dev.flint.Flint
 started=$(date +%s)
@@ -76,27 +77,37 @@ if dev=$(pgrep -f "/target/[^/]+/flint( |$)" | head -1) && [[ -n "$dev" ]]; then
   exit 1
 fi
 
-if pgrep -f "Flint.app/Contents/MacOS/flint" >/dev/null; then
+# Quit the copy being replaced (only that one: a test install elsewhere leaves
+# your everyday Flint alone)
+installed="$dest/Flint.app"
+running() { pgrep -f "^$installed/Contents/MacOS/flint" >/dev/null; }
+if running; then
   echo "==> quit the running Flint"
-  osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
+  # Quit politely by bundle id, unless another Flint.app copy is also running
+  # (then the request could reach that one instead)
+  if [[ "$(pgrep -f "Flint.app/Contents/MacOS/flint" | wc -l | tr -d ' ')" == 1 ]]; then
+    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
+  else
+    pkill -TERM -f "^$installed/Contents/MacOS/flint" || true
+  fi
   for _ in $(seq 1 50); do
-    pgrep -f "Flint.app/Contents/MacOS/flint" >/dev/null || break
+    running || break
     sleep 0.2
   done
-  if pgrep -f "Flint.app/Contents/MacOS/flint" >/dev/null; then
+  if running; then
     echo "    it did not quit in 10 s; stopping it"
-    pkill -f "Flint.app/Contents/MacOS/flint" || true
+    pkill -f "^$installed/Contents/MacOS/flint" || true
     sleep 1
   fi
 fi
 
 echo "==> install to $dest/Flint.app"
-rm -rf "$dest/Flint.app.new"
-ditto "$app" "$dest/Flint.app.new"
-rm -rf "$dest/Flint.app"
-mv "$dest/Flint.app.new" "$dest/Flint.app"
+rm -rf "$installed.new"
+ditto "$app" "$installed.new"
+rm -rf "$installed"
+mv "$installed.new" "$installed"
 
 if ((open_after)); then
-  open "$dest/Flint.app"
+  open "$installed"
 fi
 echo "==> Flint $version ($build_id) installed in $(( $(date +%s) - started )) s. Log: ~/Library/Logs/Flint/flint.log"

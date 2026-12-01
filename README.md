@@ -11,6 +11,22 @@ open one (or a message shows one inline), into `~/Library/Caches/flint/attachmen
 
 Only one copy runs at a time, since two outbox workers on one database could send twice.
 
+## The Mac app
+
+```bash
+script/app          # build, install /Applications/Flint.app and (re)launch it
+script/app --fast   # quicker rebuilds while iterating; mail still renders at full speed
+```
+
+Run it again after each change: the running Flint quits only once the new build is ready.
+Settings shows the commit a build came from. A bundled Flint logs to
+`~/Library/Logs/Flint/flint.log` (the run before is `flint.previous.log`).
+
+macOS ties keychain access to the app's signature. With an "Apple Development" certificate
+in your keychain (free: sign in with an Apple ID in Xcode > Settings > Accounts, then
+Manage Certificates > +), `script/app` signs with it and "Always Allow" sticks across
+rebuilds; without one, every rebuild asks for Flint's keychain item again.
+
 ## Development
 
 ```bash
