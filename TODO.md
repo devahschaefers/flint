@@ -68,10 +68,3 @@ delta). Still open, roughly in order:
     presets (Fastmail, Outlook.com with OAuth, …) and a manual-settings form.
   - Off macOS there is no keychain, so secrets (Gmail refresh tokens, and now app-specific
     passwords) are stored `plain:` in the database; use the Secret Service on Linux.
-
-## Demo mailbox at scale
-`crates/flint/dev/seed_demo.py` makes about 70 threads, too few to exercise paging, bulk
-"Mark all done" or slow paths. Add a size option (e.g. `--threads 5000`) that spreads mail
-over months, every smart-inbox category and both accounts, with a share of long threads,
-so list paging, sections that run past the loaded rows, and big archive writes can be
-tried without a real mailbox.

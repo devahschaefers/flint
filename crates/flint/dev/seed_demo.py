@@ -6,6 +6,12 @@ UI without touching a real mailbox:
     python3 crates/flint/dev/seed_demo.py /tmp/flint-demo.db
     FLINT_DB=/tmp/flint-demo.db cargo run -p flint
 
+`--threads N` adds N more made-up conversations spread over the past year
+(every date section, category and both accounts), for trying paging and
+"Mark all done" at scale:
+
+    python3 crates/flint/dev/seed_demo.py /tmp/flint-big.db --threads 5000
+
 Same schema as the real store (user_version 5). The accounts have no
 credentials, so sync logs an error per account and does nothing else, and
 downloading an attachment fails (shown as such). The one inline image is
@@ -13,9 +19,11 @@ put in the attachment cache next to the database, so it renders.
 Everything here is fictional.
 """
 
+import argparse
 import hashlib
 import json
 import os
+import random
 import sqlite3
 import struct
 import zlib
@@ -167,7 +175,74 @@ def short_hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:20]
 
 
-def main(path: str) -> None:
+FIRST = ["Avery", "Blake", "Casey", "Devon", "Emerson", "Finley", "Harper", "Jordan", "Kai", "Logan",
+         "Morgan", "Noor", "Oakley", "Parker", "Quinn", "Reese", "Sage", "Tatum", "Uma", "Wren"]
+LAST = ["Abbott", "Brandt", "Castillo", "Dimitrov", "Ellison", "Fujita", "Garza", "Holm", "Ivanova",
+        "Jansen", "Kowalski", "Lindgren", "Mbeki", "Nakamura", "Okoro", "Petrov", "Quintero", "Rasmussen"]
+SERVICES = ["Parcel Tracker", "Cloudbox", "Streamly", "Fit Club", "City Utilities", "Bookshelf",
+            "Ticket Hub", "Pantry Market", "Rideshare Example", "Coworking Space", "Photo Prints", "Code Forge"]
+TOPICS = ["the offsite", "Q4 budget", "the move", "Saturday's game", "the lease renewal", "onboarding",
+          "the launch", "book club", "the kitchen remodel", "the conference talk", "vendor contracts",
+          "the camping trip", "the API migration", "hiring plan", "the recital", "tax documents"]
+ASKS = ["Quick question about {t}", "Notes from {t}", "Following up on {t}", "Re: {t}", "Plan for {t}",
+        "Can you review {t}?", "Update on {t}", "Thoughts on {t}", "Photos from {t}", "Timeline for {t}"]
+NOTES = ["Your order has shipped", "Your receipt", "Password changed", "New sign-in from a browser",
+         "Your weekly summary", "Payment received", "Your subscription renews soon", "Delivery update",
+         "Your statement is ready", "Security alert", "Your reservation is confirmed", "Price drop on a saved item"]
+LINES = ["Let me know what you think when you get a chance.", "I put the details below, nothing urgent.",
+         "Could you take a look before Friday?", "Sounds good to me, thanks for sorting it out.",
+         "Attaching my notes; happy to talk it through.", "Just checking whether this is still on.",
+         "Here's the summary you asked for.", "No rush, whenever you're free."]
+
+
+def bulk(msg, n: int, accounts) -> None:
+    """n made-up conversations, weighted toward recent days so every date
+    section has plenty, mostly important (the inbox's own list), the rest
+    spread over the smart-inbox bundles"""
+    rnd = random.Random(7)
+    people = [{"name": f"{f} {l}", "address": f"{f.lower()}.{l.lower()}@example.{d}"}
+              for f, l, d in zip(rnd.choices(FIRST, k=60), rnd.choices(LAST, k=60), rnd.choices(["com", "org", "net"], k=60))]
+    services = [{"name": s, "address": f"no-reply@{s.lower().replace(' ', '')}.example"} for s in SERVICES]
+    for i in range(n):
+        acct, me = accounts[i % 3 == 0]
+        r = rnd.random()
+        # 10% today, 8% yesterday, 15% this week, 15% last week, the rest the past year
+        if r < 0.10:
+            ago = rnd.randint(1, 10) * H
+        elif r < 0.18:
+            ago = D + rnd.randint(0, 20) * H
+        elif r < 0.33:
+            ago = rnd.randint(2, 6) * D + rnd.randint(0, 20) * H
+        elif r < 0.48:
+            ago = rnd.randint(7, 13) * D + rnd.randint(0, 20) * H
+        else:
+            ago = rnd.randint(14, 365) * D + rnd.randint(0, 20) * H
+        kind = rnd.random()
+        seen = rnd.random() < 0.6
+        thread = f"t-bulk{i}"
+        if kind < 0.6:
+            who = rnd.choice(people)
+            subject = rnd.choice(ASKS).format(t=rnd.choice(TOPICS))
+            replies = rnd.choice([0, 0, 0, 1, 2, 3])
+            for k in range(replies, -1, -1):
+                frm, to = (me, who) if k % 2 else (who, me)
+                msg(acct, thread, frm, [to], subject if k == replies else f"Re: {subject}", ago + k * 3 * H,
+                    rnd.choice(LINES), important=True, seen=seen or k > 0)
+        elif kind < 0.85:
+            who = rnd.choice(services)
+            msg(acct, thread, who, [me], rnd.choice(NOTES), ago, f"{rnd.choice(NOTES)}. Details inside.",
+                category="notifications", seen=seen)
+        elif kind < 0.95:
+            who = rnd.choice(people)
+            msg(acct, thread, who, [me], rnd.choice(ASKS).format(t=rnd.choice(TOPICS)), ago, rnd.choice(LINES),
+                seen=seen)
+        else:
+            who = rnd.choice(people)
+            msg(acct, thread, who, [me], f"Invitation: {rnd.choice(TOPICS).capitalize()} sync", ago,
+                "You have been invited.", category="invites", seen=seen)
+
+
+def main(path: str, threads: int = 0) -> None:
     if os.path.exists(path):
         os.remove(path)
     db = sqlite3.connect(path)
@@ -322,10 +397,17 @@ def main(path: str) -> None:
         msg(P if i % 3 else W, f"t-old{i}", who, [ME if i % 3 else WORK], f"Older thread #{i + 1}",
             (14 + i) * D, f"Catching up on item {i + 1}.", seen=True, important=True)
 
+    if threads:
+        bulk(msg, threads, [(P, ME), (W, WORK)])
+
     db.commit()
     db.close()
     print(f"seeded {seq[0]} messages into {path}")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "/tmp/flint-demo.db")
+    args = argparse.ArgumentParser(description="Seed a demo Flint mail store")
+    args.add_argument("path", nargs="?", default="/tmp/flint-demo.db")
+    args.add_argument("--threads", type=int, default=0, help="extra made-up conversations to add")
+    a = args.parse_args()
+    main(a.path, a.threads)

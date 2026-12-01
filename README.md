@@ -38,6 +38,11 @@ cargo test -p flint-core -p flint-html -p flint  # tests never touch the real ma
 python3 crates/flint/dev/seed_demo.py /tmp/flint-demo.db
 FLINT_DB=/tmp/flint-demo.db cargo run -p flint
 
+# The same with 5,000 more conversations, for paging and Mark all done at scale.
+# A demo store has its own lock, so it can run beside the installed app:
+python3 crates/flint/dev/seed_demo.py /tmp/flint-big.db --threads 5000
+FLINT_DB=/tmp/flint-big.db /Applications/Flint.app/Contents/MacOS/flint
+
 # Debug builds: open a screen at start, and save a frame without screen-recording permission
 FLINT_DB=/tmp/flint-demo.db FLINT_OPEN=thread:0 FLINT_SHOT=/tmp/shot.png \
   cargo run -p flint --features screenshots
