@@ -169,7 +169,12 @@ pub struct ListPage {
     pub has_more: bool,
     pub loading: bool,
     pub loaded_once: bool,
+    /// Which reload this page last started (unique across pages, see `list_seq`)
     seq: u64,
+    /// A reload is under way; changes meanwhile set `reload_again` instead of
+    /// starting another, so a stream of changes cannot starve the list
+    reloading: bool,
+    reload_again: bool,
 }
 
 impl ListPage {
@@ -183,6 +188,8 @@ impl ListPage {
             loading: true,
             loaded_once: false,
             seq: 0,
+            reloading: false,
+            reload_again: false,
         }
     }
 }
@@ -240,6 +247,16 @@ pub struct FlintApp {
     pub contacts: Rc<Contacts>,
     pub outbox: Vec<WireOp>,
     pub unread: Vec<UnreadCount>,
+    /// `load_shared` is under way / was asked for again meanwhile
+    shared_loading: bool,
+    shared_again: bool,
+    /// Last list reload started, on any page
+    list_seq: u64,
+    /// Rows taken off the list as soon as an action that removes them is
+    /// clicked, ahead of the store: the action, and the `list_seq` when its
+    /// write landed (None while it is still being written). A reload started
+    /// after that sees the write itself, so the entry goes then.
+    hidden: std::collections::HashMap<ThreadRef, (ThreadAction, Option<u64>)>,
 
     pub hide_done: bool,
     pub signature: String,
@@ -308,6 +325,10 @@ impl FlintApp {
             contacts: Rc::new(Contacts::default()),
             outbox: Vec::new(),
             unread: Vec::new(),
+            shared_loading: false,
+            shared_again: false,
+            list_seq: 0,
+            hidden: Default::default(),
             hide_done: true,
             signature: String::new(),
             show_word_count: true,
@@ -443,6 +464,11 @@ impl FlintApp {
             self.unread.clear();
             return;
         }
+        if self.shared_loading {
+            self.shared_again = true;
+            return;
+        }
+        self.shared_loading = true;
         let scope = self.scope();
         self.bg(
             cx,
@@ -454,13 +480,19 @@ impl FlintApp {
                     store.unread_counts()?,
                 ))
             },
-            |this, result, _cx| match result {
-                Ok((contacts, outbox, unread)) => {
-                    this.contacts = Rc::new(Contacts::new(&contacts));
-                    this.outbox = outbox;
-                    this.unread = unread;
+            |this, result, cx| {
+                this.shared_loading = false;
+                match result {
+                    Ok((contacts, outbox, unread)) => {
+                        this.contacts = Rc::new(Contacts::new(&contacts));
+                        this.outbox = outbox;
+                        this.unread = unread;
+                    }
+                    Err(err) => log::error!("reload failed: {err:#}"),
                 }
-                Err(err) => log::error!("reload failed: {err:#}"),
+                if std::mem::take(&mut this.shared_again) {
+                    this.load_shared(cx);
+                }
             },
         );
     }
@@ -497,7 +529,13 @@ impl FlintApp {
         }
         match &mut self.page {
             PageState::List(list) => {
-                list.seq += 1;
+                if list.reloading {
+                    list.reload_again = true;
+                    return;
+                }
+                list.reloading = true;
+                self.list_seq += 1;
+                list.seq = self.list_seq;
                 let seq = list.seq;
                 let wanted = list.threads.len().div_ceil(THREAD_PAGE).max(1);
                 let scope = self.active_account.clone();
@@ -536,11 +574,14 @@ impl FlintApp {
                         }
                         Ok((overview, threads, cursor, Vec::new()))
                     },
-                    move |this, result, _cx| {
-                        let PageState::List(list) = &mut this.page else { return };
-                        if list.seq != seq {
+                    move |this, result, cx| {
+                        if !matches!(&this.page, PageState::List(list) if list.seq == seq) {
                             return;
                         }
+                        // Writes that landed before this reload started are in it now
+                        this.hidden.retain(|_, (_, landed)| landed.is_none_or(|l| seq <= l));
+                        let PageState::List(list) = &mut this.page else { return };
+                        list.reloading = false;
                         list.loading = false;
                         list.loaded_once = true;
                         match result {
@@ -552,6 +593,11 @@ impl FlintApp {
                                 list.drafts = drafts;
                             }
                             Err(err) => log::error!("thread list failed: {err:#}"),
+                        }
+                        this.drop_hidden_rows();
+                        let PageState::List(list) = &mut this.page else { return };
+                        if std::mem::take(&mut list.reload_again) {
+                            this.reload_page(cx);
                         }
                     },
                 );
@@ -596,6 +642,7 @@ impl FlintApp {
                     }
                     Err(err) => log::error!("thread page failed: {err:#}"),
                 }
+                this.drop_hidden_rows();
             },
         );
     }
@@ -641,9 +688,13 @@ impl FlintApp {
         }
         self.view = view;
         self.scroll = ScrollHandle::new();
-        if let Some((_, list, scroll)) = restored {
+        if let Some((_, mut list, scroll)) = restored {
+            // Its reload (if any) was dropped when it was put away
+            list.reloading = false;
+            list.reload_again = false;
             self.page = PageState::List(list);
             self.scroll = scroll;
+            self.drop_hidden_rows();
         }
         if self.composer.is_none() && self.search.is_none() {
             window.focus(&self.focus, cx);
@@ -715,11 +766,55 @@ impl FlintApp {
 
     // ---------- mail actions ----------
 
+    /// The rows leave the current list at once when the action takes them out
+    /// of it, rather than after the write and the list reload that follows:
+    /// both wait behind sync on the database, and clearing many in a row
+    /// should not have to.
     pub fn thread_action(&mut self, refs: Vec<ThreadRef>, action: ThreadAction, cx: &mut Context<Self>) {
         if !self.connected() || refs.is_empty() {
             return;
         }
-        self.run(cx, "thread action", move |engine| engine.thread_action(&refs, action));
+        for r in &refs {
+            // A later action (an undo) decides afresh whether the row shows
+            self.hidden.remove(r);
+            if removes_from(action, &self.view, self.hide_done) {
+                self.hidden.insert(r.clone(), (action, None));
+            }
+        }
+        self.drop_hidden_rows();
+        cx.notify();
+        let written = refs.clone();
+        self.bg(
+            cx,
+            move |engine| engine.thread_action(&written, action),
+            move |this, result, cx| {
+                let landed = result.is_ok().then_some(this.list_seq);
+                for r in &refs {
+                    if let Some((a, at)) = this.hidden.get_mut(r) {
+                        if *a == action && at.is_none() {
+                            *at = landed;
+                        }
+                    }
+                }
+                if let Err(err) = result {
+                    log::error!("thread action failed: {err:#}");
+                    this.hidden.retain(|r, (a, _)| !(*a == action && refs.contains(r)));
+                    this.reload_page(cx);
+                }
+            },
+        );
+    }
+
+    /// Take rows hidden by a pending action off the list on screen
+    fn drop_hidden_rows(&mut self) {
+        if self.hidden.is_empty() {
+            return;
+        }
+        let PageState::List(list) = &mut self.page else { return };
+        let (view, hide_done, hidden) = (&self.view, self.hide_done, &self.hidden);
+        list.threads.retain(|t| {
+            hidden.get(&t.thread_ref()).is_none_or(|(action, _)| !removes_from(*action, view, hide_done))
+        });
     }
 
     /// Archive a conversation with an undo toast ("Done")
@@ -1082,5 +1177,19 @@ impl FlintApp {
         } else {
             self.reply_send(window, cx);
         }
+    }
+}
+
+/// Does `action` take a conversation out of the `view` list? Only for the
+/// actions each list offers on its rows; anything unsure stays until reload.
+fn removes_from(action: ThreadAction, view: &Screen, hide_done: bool) -> bool {
+    use ThreadAction::*;
+    match view {
+        Screen::Inbox | Screen::Group(_) => matches!(action, Trash | Spam) || (action == Archive && hide_done),
+        Screen::Folder(FolderView::Pins) => matches!(action, ToggleFlagged | Trash | Spam),
+        Screen::Folder(FolderView::Archive) => matches!(action, ToggleArchive | Trash | Spam),
+        Screen::Folder(FolderView::Trash) => matches!(action, Inbox | Spam),
+        Screen::Folder(FolderView::Spam) => matches!(action, Inbox | Trash),
+        _ => false,
     }
 }
