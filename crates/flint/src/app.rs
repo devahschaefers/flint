@@ -259,6 +259,11 @@ pub struct FlintApp {
     /// write landed (None while it is still being written). A reload started
     /// after that sees the write itself, so the entry goes then.
     hidden: std::collections::HashMap<ThreadRef, (ThreadAction, Option<u64>)>,
+    /// Bulk "Mark all done" under way. Its rows are hidden by rule rather than
+    /// by ref, so ones a page load or reload brings in before the write lands
+    /// stay off the list too. Dropped like `hidden`, by the reload after it.
+    sweeps: Vec<Sweep>,
+    sweep_next: u64,
 
     pub hide_done: bool,
     pub signature: String,
@@ -331,6 +336,8 @@ impl FlintApp {
             shared_again: false,
             list_seq: 0,
             hidden: Default::default(),
+            sweeps: Vec::new(),
+            sweep_next: 0,
             hide_done: true,
             signature: String::new(),
             show_word_count: true,
@@ -582,6 +589,7 @@ impl FlintApp {
                         }
                         // Writes that landed before this reload started are in it now
                         this.hidden.retain(|_, (_, landed)| landed.is_none_or(|l| seq <= l));
+                        this.sweeps.retain(|w| w.landed.is_none_or(|l| seq <= l));
                         let PageState::List(list) = &mut this.page else { return };
                         list.reloading = false;
                         list.loading = false;
@@ -809,14 +817,47 @@ impl FlintApp {
 
     /// Take rows hidden by a pending action off the list on screen
     fn drop_hidden_rows(&mut self) {
-        if self.hidden.is_empty() {
+        if self.hidden.is_empty() && self.sweeps.is_empty() {
             return;
         }
         let PageState::List(list) = &mut self.page else { return };
         let (view, hide_done, hidden) = (&self.view, self.hide_done, &self.hidden);
+        let sweeping = removes_from(ThreadAction::Archive, view, hide_done);
+        let sweeps: Vec<&Sweep> = self.sweeps.iter().filter(|w| sweeping && w.applies_to(view)).collect();
+        let now = chrono::Local::now();
         list.threads.retain(|t| {
             hidden.get(&t.thread_ref()).is_none_or(|(action, _)| !removes_from(*action, view, hide_done))
+                && !sweeps.iter().any(|w| w.takes(t, now))
         });
+        if let Some(overview) = &mut list.overview {
+            if sweeping {
+                overview.groups.retain(|g| {
+                    !self.sweeps.iter().any(|w| matches!(&w.rule, SweepRule::Category(c) if *c == g.category))
+                });
+            }
+        }
+    }
+
+    /// Start hiding a bulk clear's rows; returns its id for `sweep_landed`
+    fn start_sweep(&mut self, rule: SweepRule) -> u64 {
+        self.sweep_next += 1;
+        let id = self.sweep_next;
+        self.sweeps.push(Sweep { id, account: self.scope(), rule, landed: None });
+        self.drop_hidden_rows();
+        id
+    }
+
+    /// The clear's write is done (or failed, in which case its rows return)
+    fn sweep_landed(&mut self, id: u64, ok: bool, cx: &mut Context<Self>) {
+        if ok {
+            let seq = self.list_seq;
+            if let Some(w) = self.sweeps.iter_mut().find(|w| w.id == id) {
+                w.landed = Some(seq);
+            }
+        } else {
+            self.sweeps.retain(|w| w.id != id);
+        }
+        self.reload_page(cx);
     }
 
     /// Archive a conversation with an undo toast ("Done")
@@ -835,6 +876,8 @@ impl FlintApp {
         }
         let scope = self.scope();
         let include_archived = !self.hide_done;
+        let sweep = self.start_sweep(SweepRule::Category(category.clone()));
+        cx.notify();
         self.bg(
             cx,
             move |engine| -> anyhow::Result<Vec<ThreadRef>> {
@@ -862,15 +905,12 @@ impl FlintApp {
                 }
                 Ok(refs)
             },
-            |this, result, cx| match result {
-                Ok(refs) if !refs.is_empty() => {
-                    let undo: Handler = Rc::new(move |this, _, cx| {
-                        this.thread_action(refs.clone(), ThreadAction::ToggleArchive, cx)
-                    });
-                    this.show_toast("All done", Some(undo), cx);
+            move |this, result, cx| {
+                this.sweep_landed(sweep, result.is_ok(), cx);
+                match result {
+                    Ok(refs) => this.all_done_toast(refs, cx),
+                    Err(err) => log::error!("archive group failed: {err:#}"),
                 }
-                Ok(_) => {}
-                Err(err) => log::error!("archive group failed: {err:#}"),
             },
         );
     }
@@ -888,17 +928,22 @@ impl FlintApp {
             }
             _ => None,
         };
-        self.thread_action(loaded.clone(), ThreadAction::Archive, cx);
         let Some((view, cursor)) = rest else {
+            self.thread_action(loaded.clone(), ThreadAction::Archive, cx);
             self.all_done_toast(loaded, cx);
             return;
         };
+        // Open-ended: one write for the loaded rows and the rest, with every
+        // row of the section kept off the list until it lands
+        let screen = self.view.clone();
+        let sweep = self.start_sweep(SweepRule::Section(screen, bucket));
+        cx.notify();
         let scope = self.scope();
         self.bg(
             cx,
             move |engine| -> anyhow::Result<Vec<ThreadRef>> {
                 let now = chrono::Local::now();
-                let mut refs = Vec::new();
+                let mut refs = loaded;
                 let mut cursor = Some(cursor);
                 while let Some(at) = cursor {
                     let page = engine.store().list_threads(&ThreadQuery {
@@ -921,12 +966,11 @@ impl FlintApp {
                 Ok(refs)
             },
             move |this, result, cx| {
-                let mut all = loaded;
+                this.sweep_landed(sweep, result.is_ok(), cx);
                 match result {
-                    Ok(rest) => all.extend(rest),
+                    Ok(refs) => this.all_done_toast(refs, cx),
                     Err(err) => log::error!("mark section done failed: {err:#}"),
                 }
-                this.all_done_toast(all, cx);
             },
         );
     }
@@ -1248,6 +1292,43 @@ impl FlintApp {
 
 /// Does `action` take a conversation out of the `view` list? Only for the
 /// actions each list offers on its rows; anything unsure stays until reload.
+/// Which rows a bulk clear takes
+#[derive(Debug, Clone, PartialEq)]
+enum SweepRule {
+    /// One date section of one list
+    Section(Screen, DateBucket),
+    /// A smart-inbox group: its page, and its bundle on the inbox
+    Category(String),
+}
+
+struct Sweep {
+    id: u64,
+    account: Option<String>,
+    rule: SweepRule,
+    /// `list_seq` when the write landed, as for `hidden`
+    landed: Option<u64>,
+}
+
+impl Sweep {
+    fn applies_to(&self, view: &Screen) -> bool {
+        match &self.rule {
+            SweepRule::Section(screen, _) => screen == view,
+            // Important mail of the category stays in the inbox, so only its
+            // own page loses rows (the inbox loses just its bundle line)
+            SweepRule::Category(c) => matches!(view, Screen::Group(g) if g == c),
+        }
+    }
+
+    fn takes(&self, t: &WireThread, now: chrono::DateTime<chrono::Local>) -> bool {
+        self.account.as_ref().is_none_or(|a| *a == t.account_id)
+            && can_mark_done(t)
+            && match &self.rule {
+                SweepRule::Section(_, bucket) => date_bucket_at(t.latest_date_ms, now) == *bucket,
+                SweepRule::Category(c) => *c == t.category,
+            }
+    }
+}
+
 fn removes_from(action: ThreadAction, view: &Screen, hide_done: bool) -> bool {
     use ThreadAction::*;
     match view {
