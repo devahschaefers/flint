@@ -25,3 +25,16 @@ blitz-paint = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3
 blitz-traits = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
 stylo_taffy = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
 debug_timer = { git = "https://github.com/devahschaefers/blitz", rev = "7b00f8e3c8fdefe007496873129490d9bb81c3f9" }
+
+# `script/app --fast`: quicker rebuilds while iterating. Flint's own crates
+# build incrementally with light optimization; dependencies (Blitz, GPUI,
+# SQLite) stay fully optimized, so mail still renders at release speed.
+[profile.fast]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
+
+[profile.fast.package."*"]
+opt-level = 3
+codegen-units = 16

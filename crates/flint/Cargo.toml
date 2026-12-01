@@ -24,6 +24,9 @@ gpui-pre = { version = "=0.3.11", optional = true, features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", optional = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 # Debug aid: FLINT_SHOT=<file.png> saves the window's frame and quits (needs no screen-recording permission)
 screenshots = ["dep:gpui-pre", "dep:gpui-pre-platform"]

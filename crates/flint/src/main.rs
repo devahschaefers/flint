@@ -2,11 +2,14 @@
 //! GPUI. Only one copy may run at a time (see single.rs).
 
 mod app;
+#[cfg(target_os = "macos")]
+mod applog;
 mod assets;
 mod attachments;
 mod dev;
 mod http;
 mod images;
+mod menus;
 mod prefetch;
 mod single;
 mod theme;
@@ -19,6 +22,8 @@ use flint_core::{Engine, Store};
 use gpui_kit::*;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    applog::to_file_when_bundled();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let path = Store::default_path();
@@ -49,6 +54,7 @@ fn main() {
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
         app::bind_keys(cx);
+        menus::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

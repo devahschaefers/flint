@@ -2233,6 +2233,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "libc",
  "log",
  "pulldown-cmark",
  "regex",

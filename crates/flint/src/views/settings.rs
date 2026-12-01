@@ -420,7 +420,13 @@ impl FlintApp {
                             .py(px(9.))
                             .text_size(px(12.))
                             .text_color(c(META))
-                            .child(format!("Flint · v{} · {}", env!("CARGO_PKG_VERSION"), if connected { "live mail" } else { "no account connected" })),
+                            .child(format!(
+                                "Flint · v{}{} · {}",
+                                env!("CARGO_PKG_VERSION"),
+                                // The commit a build came from (script/app sets it)
+                                option_env!("FLINT_BUILD").map(|b| format!(" ({b})")).unwrap_or_default(),
+                                if connected { "live mail" } else { "no account connected" }
+                            )),
                     ),
             );
         self.page("page-settings", true, content)
