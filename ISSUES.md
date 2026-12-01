@@ -166,6 +166,14 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**High** — GPUI app: a row took a long time to leave the list after Done, so clearing
+  mail by clicking Done quickly was impossible. The row went only after the archive write
+  (queued behind sync on the database writer) and a full list reload (every loaded page,
+  the inbox overview, contacts). Each change also restarted that reload and threw away the
+  one in flight, so while you kept clicking, no reload ever landed.~~ Rows an action
+  removes leave the list on click (kept off until a reload that started after the write
+  lands; back on failure or undo), and list and shared reloads coalesce: one at a time,
+  rerun once if changes came in meanwhile. `9aafcb0`
 - ~~**High** — GPUI app: HTML mail with remote images took seconds to appear. Each render
   fetched every image itself, one at a time on the render thread, before painting anything,
   and the adaptive look fetched them all again for each layout (24–60 images per message is
