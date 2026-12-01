@@ -231,7 +231,12 @@ impl FlintApp {
             let refs: Vec<ThreadRef> = items.iter().filter(|t| can_mark_done(t)).map(|t| t.thread_ref()).collect();
             // The last section may run on past what has been loaded so far
             let open_ended = si == last;
-            let mut section = div().child(section_label(bucket.label()).when(clearable && !refs.is_empty(), |d| {
+            let key = ("section", si);
+            let show_action = clearable && !refs.is_empty() && self.hovered_row == Some(key);
+            let header = section_label(bucket.label())
+                .id(key)
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(key, *h, cx)));
+            let mut section = div().child(header.when(show_action, |d| {
                 d.child(spacer()).child(text_action(
                     ("section-done", si),
                     "Mark all done",

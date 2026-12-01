@@ -30,13 +30,13 @@ pub fn avatar(initials: impl Into<SharedString>, color: u32, size: f32) -> Div {
 /// A row so a section can carry an action on the right ("Mark all done").
 pub fn section_label(label: impl Into<SharedString>) -> Div {
     div()
-        .mt(px(28.))
-        .mb(px(6.))
+        .mt(px(34.))
+        .mb(px(8.))
         .flex()
         .items_center()
-        .h(px(22.))
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
+        .h(px(30.))
+        .text_size(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(LABEL))
         .child(label.into())
 }
