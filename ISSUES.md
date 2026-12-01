@@ -166,6 +166,11 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Medium** — GPUI app: "Mark all done" on the top date section of a big inbox blanked
+  the list for a moment. Only part of that section was loaded, so hiding it left nothing,
+  and reloads and page loads meanwhile fetched only rows that then hid.~~ The rows after
+  the section are read first and take its place in one step; reloads and page loads read
+  past hidden rows. `bb725b2`
 - ~~**Medium** — GPUI app: "Mark all done" on a date section with more mail than was
   loaded made rows vanish, come back and vanish again. The loaded rows hid by ref; the rest
   of the section was found and archived in the background, and meanwhile infinite scroll
