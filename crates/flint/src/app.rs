@@ -177,6 +177,8 @@ pub struct ListPage {
     /// starting another, so a stream of changes cannot starve the list
     reloading: bool,
     reload_again: bool,
+    /// Bumped to drop a `load_more` in flight (a bulk clear splices in rows itself)
+    more_gen: u64,
 }
 
 impl ListPage {
@@ -192,6 +194,7 @@ impl ListPage {
             seq: 0,
             reloading: false,
             reload_again: false,
+            more_gen: 0,
         }
     }
 }
@@ -546,7 +549,11 @@ impl FlintApp {
                 self.list_seq += 1;
                 list.seq = self.list_seq;
                 let seq = list.seq;
-                let wanted = list.threads.len().div_ceil(THREAD_PAGE).max(1);
+                // As many rows as show now. Rows a pending action keeps off the
+                // list are fetched but not counted, or a clear of the top of the
+                // list would reload only rows that then hide, leaving it blank.
+                let target = list.threads.len().max(THREAD_PAGE);
+                let filter = self.row_filter();
                 let scope = self.active_account.clone();
                 let is_inbox = self.view == Screen::Inbox;
                 let is_drafts = self.view == Screen::Folder(FolderView::Drafts);
@@ -567,16 +574,19 @@ impl FlintApp {
                         let mut threads = Vec::new();
                         let mut cursor = None;
                         if let Some(view) = query {
-                            for _ in 0..wanted {
+                            let now = chrono::Local::now();
+                            let mut shown = 0;
+                            for _ in 0..target.div_ceil(THREAD_PAGE) + HIDDEN_PAGES_MAX {
                                 let page = store.list_threads(&ThreadQuery {
                                     account_id: scope.clone(),
                                     view: view.clone(),
                                     cursor: cursor.clone(),
                                     limit: THREAD_PAGE,
                                 })?;
+                                shown += page.threads.iter().filter(|t| filter.shows(t, now)).count();
                                 threads.extend(page.threads);
                                 cursor = page.next_cursor;
-                                if cursor.is_none() {
+                                if cursor.is_none() || shown >= target {
                                     break;
                                 }
                             }
@@ -626,21 +636,36 @@ impl FlintApp {
         }
         let Some(cursor) = list.cursor.clone() else { return };
         list.loading = true;
-        let seq = list.seq;
+        let (seq, generation) = (list.seq, list.more_gen);
         let scope = self.active_account.clone();
+        let filter = self.row_filter();
         self.bg(
             cx,
-            move |engine| {
-                engine.store().list_threads(&ThreadQuery {
-                    account_id: scope,
-                    view,
-                    cursor: Some(cursor),
-                    limit: THREAD_PAGE,
-                })
+            // Past rows that would only hide, so the page adds something
+            move |engine| -> anyhow::Result<ThreadPage> {
+                let now = chrono::Local::now();
+                let mut out = ThreadPage { threads: Vec::new(), next_cursor: Some(cursor) };
+                let mut shown = 0;
+                for _ in 0..=HIDDEN_PAGES_MAX {
+                    let Some(at) = out.next_cursor.take() else { break };
+                    let page = engine.store().list_threads(&ThreadQuery {
+                        account_id: scope.clone(),
+                        view: view.clone(),
+                        cursor: Some(at),
+                        limit: THREAD_PAGE,
+                    })?;
+                    shown += page.threads.iter().filter(|t| filter.shows(t, now)).count();
+                    out.threads.extend(page.threads);
+                    out.next_cursor = page.next_cursor;
+                    if shown >= THREAD_PAGE {
+                        break;
+                    }
+                }
+                Ok(out)
             },
             move |this, result, _cx| {
                 let PageState::List(list) = &mut this.page else { return };
-                if list.seq != seq {
+                if list.seq != seq || list.more_gen != generation {
                     return;
                 }
                 list.loading = false;
@@ -820,21 +845,42 @@ impl FlintApp {
         if self.hidden.is_empty() && self.sweeps.is_empty() {
             return;
         }
+        let filter = self.row_filter();
+        let swept: Vec<String> = if removes_from(ThreadAction::Archive, &self.view, self.hide_done) {
+            self.sweeps
+                .iter()
+                .filter_map(|w| match &w.rule {
+                    SweepRule::Category(c) => Some(c.clone()),
+                    SweepRule::Section(..) => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let PageState::List(list) = &mut self.page else { return };
-        let (view, hide_done, hidden) = (&self.view, self.hide_done, &self.hidden);
-        let sweeping = removes_from(ThreadAction::Archive, view, hide_done);
-        let sweeps: Vec<&Sweep> = self.sweeps.iter().filter(|w| sweeping && w.applies_to(view)).collect();
         let now = chrono::Local::now();
-        list.threads.retain(|t| {
-            hidden.get(&t.thread_ref()).is_none_or(|(action, _)| !removes_from(*action, view, hide_done))
-                && !sweeps.iter().any(|w| w.takes(t, now))
-        });
+        list.threads.retain(|t| filter.shows(t, now));
         if let Some(overview) = &mut list.overview {
-            if sweeping {
-                overview.groups.retain(|g| {
-                    !self.sweeps.iter().any(|w| matches!(&w.rule, SweepRule::Category(c) if *c == g.category))
-                });
-            }
+            overview.groups.retain(|g| !swept.contains(&g.category));
+        }
+    }
+
+    /// What the current list keeps off screen, as data a background load can
+    /// test rows against
+    fn row_filter(&self) -> RowFilter {
+        let (view, hide_done) = (&self.view, self.hide_done);
+        RowFilter {
+            refs: self
+                .hidden
+                .iter()
+                .filter(|(_, (action, _))| removes_from(*action, view, hide_done))
+                .map(|(r, _)| r.clone())
+                .collect(),
+            sweeps: if removes_from(ThreadAction::Archive, view, hide_done) {
+                self.sweeps.iter().filter(|w| w.applies_to(view)).cloned().collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -915,62 +961,119 @@ impl FlintApp {
         );
     }
 
-    /// "Mark all done" for one date section of the list. The loaded rows go
-    /// at once; when the section is the last one loaded, the rest of it is
-    /// found and cleared in the background, page by page.
+    /// "Mark all done" for one date section of the list. When every row of
+    /// it is loaded, those go at once. When it is the last section loaded it
+    /// may run on, so the rest of it and the rows after it are read first;
+    /// then the section leaves and those rows take its place in one step (the
+    /// list never shows a gap), and one write clears it all. Until that write
+    /// lands, any row of the section a load brings in stays hidden.
     pub fn section_done(&mut self, bucket: DateBucket, loaded: Vec<ThreadRef>, open_ended: bool, cx: &mut Context<Self>) {
         if !self.connected() {
             return;
         }
-        let rest = match (&self.page, self.list_query()) {
-            (PageState::List(list), Some(view)) if open_ended && list.has_more => {
-                list.cursor.clone().map(|cursor| (view, cursor))
+        let query = self.list_query();
+        let PageState::List(list) = &mut self.page else { return };
+        let rest = match (query, list.cursor.clone()) {
+            (Some(view), Some(cursor)) if open_ended && list.has_more => (view, cursor),
+            _ => {
+                self.thread_action(loaded.clone(), ThreadAction::Archive, cx);
+                self.all_done_toast(loaded, cx);
+                return;
             }
-            _ => None,
         };
-        let Some((view, cursor)) = rest else {
-            self.thread_action(loaded.clone(), ThreadAction::Archive, cx);
-            self.all_done_toast(loaded, cx);
-            return;
-        };
-        // Open-ended: one write for the loaded rows and the rest, with every
-        // row of the section kept off the list until it lands
+        // Pages arriving meanwhile would duplicate the rows spliced in below
+        list.more_gen += 1;
+        list.loading = true;
+        let seq = list.seq;
+        // Hide now when plenty would still show; else when the rows after it are here
+        let early = list.threads.len().saturating_sub(loaded.len()) >= THREAD_PAGE / 2;
         let screen = self.view.clone();
-        let sweep = self.start_sweep(SweepRule::Section(screen, bucket));
+        let rule = SweepRule::Section(screen.clone(), bucket);
+        let sweep = early.then(|| self.start_sweep(rule.clone()));
         cx.notify();
         let scope = self.scope();
+        let (view, cursor) = rest;
         self.bg(
             cx,
-            move |engine| -> anyhow::Result<Vec<ThreadRef>> {
+            move |engine| -> anyhow::Result<(Vec<ThreadRef>, Vec<WireThread>, Option<ThreadCursor>)> {
                 let now = chrono::Local::now();
                 let mut refs = loaded;
+                let mut after = Vec::new();
                 let mut cursor = Some(cursor);
-                while let Some(at) = cursor {
+                // Newest first, so the section ends at the first older row; read
+                // on until a page of rows after it is in hand
+                'pages: while let Some(at) = cursor.take() {
                     let page = engine.store().list_threads(&ThreadQuery {
                         account_id: scope.clone(),
                         view: view.clone(),
                         cursor: Some(at),
-                        limit: 200,
+                        limit: THREAD_PAGE,
                     })?;
-                    refs.extend(
-                        page.threads
-                            .iter()
-                            .filter(|t| date_bucket_at(t.latest_date_ms, now) == bucket && can_mark_done(t))
-                            .map(|t| t.thread_ref()),
-                    );
                     cursor = page.next_cursor;
+                    for t in page.threads {
+                        let b = date_bucket_at(t.latest_date_ms, now);
+                        if b == bucket && can_mark_done(&t) {
+                            refs.push(t.thread_ref());
+                            continue;
+                        }
+                        after.push(t);
+                        if after.len() >= THREAD_PAGE && b > bucket {
+                            let last = after.last().unwrap();
+                            cursor = Some(ThreadCursor {
+                                latest_date_ms: last.latest_date_ms,
+                                account_id: last.account_id.clone(),
+                                thread_key: last.thread_key.clone(),
+                            });
+                            break 'pages;
+                        }
+                    }
                 }
-                if !refs.is_empty() {
-                    engine.thread_action(&refs, ThreadAction::Archive)?;
-                }
-                Ok(refs)
+                Ok((refs, after, cursor))
             },
             move |this, result, cx| {
-                this.sweep_landed(sweep, result.is_ok(), cx);
-                match result {
-                    Ok(refs) => this.all_done_toast(refs, cx),
-                    Err(err) => log::error!("mark section done failed: {err:#}"),
+                let (refs, after, cursor) = match result {
+                    Ok(read) => read,
+                    Err(err) => {
+                        log::error!("mark section done failed: {err:#}");
+                        if let Some(id) = sweep {
+                            this.sweeps.retain(|w| w.id != id);
+                        }
+                        if let PageState::List(list) = &mut this.page {
+                            list.loading = false;
+                        }
+                        this.reload_page(cx);
+                        return;
+                    }
+                };
+                let sweep = sweep.unwrap_or_else(|| this.start_sweep(rule));
+                // Unless a reload replaced the list meanwhile, the rows after
+                // the section follow straight on from it
+                if let PageState::List(list) = &mut this.page {
+                    if this.view == screen && list.seq == seq {
+                        list.threads.extend(after);
+                        list.has_more = cursor.is_some();
+                        list.cursor = cursor;
+                        list.loading = false;
+                    }
                 }
+                this.drop_hidden_rows();
+                cx.notify();
+                this.bg(
+                    cx,
+                    move |engine| -> anyhow::Result<Vec<ThreadRef>> {
+                        if !refs.is_empty() {
+                            engine.thread_action(&refs, ThreadAction::Archive)?;
+                        }
+                        Ok(refs)
+                    },
+                    move |this, result, cx| {
+                        this.sweep_landed(sweep, result.is_ok(), cx);
+                        match result {
+                            Ok(refs) => this.all_done_toast(refs, cx),
+                            Err(err) => log::error!("mark section done failed: {err:#}"),
+                        }
+                    },
+                );
             },
         );
     }
@@ -1301,6 +1404,22 @@ enum SweepRule {
     Category(String),
 }
 
+/// Rows to leave off the list: refs a pending action took off, and sweeps
+struct RowFilter {
+    refs: std::collections::HashSet<ThreadRef>,
+    sweeps: Vec<Sweep>,
+}
+
+impl RowFilter {
+    fn shows(&self, t: &WireThread, now: chrono::DateTime<chrono::Local>) -> bool {
+        !self.refs.contains(&t.thread_ref()) && !self.sweeps.iter().any(|w| w.takes(t, now))
+    }
+}
+
+/// Most extra pages a load reads past rows that would only hide
+const HIDDEN_PAGES_MAX: usize = 40;
+
+#[derive(Clone)]
 struct Sweep {
     id: u64,
     account: Option<String>,
