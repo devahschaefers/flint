@@ -26,19 +26,41 @@ pub fn avatar(initials: impl Into<SharedString>, color: u32, size: f32) -> Div {
         .child(initials.into())
 }
 
-/// Quiet section label ("Today", "Yesterday"); whitespace above separates
-/// A row so a section can carry an action on the right ("Mark all done").
+/// Section label ("Today", "Yesterday"); whitespace above separates. A row so
+/// a section can carry an action on the right ("Mark all done").
 pub fn section_label(label: impl Into<SharedString>) -> Div {
     div()
-        .mt(px(34.))
-        .mb(px(8.))
+        .mt(px(30.))
+        .mb(px(6.))
         .flex()
         .items_center()
-        .h(px(30.))
-        .text_size(px(20.))
+        .h(px(28.))
+        .text_size(px(17.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(LABEL))
+        .text_color(c(QUIET))
         .child(label.into())
+}
+
+/// The first row of a page: back link on the left, actions on the right, all
+/// centred on one line so nothing sits higher than its neighbour
+pub fn top_row() -> Div {
+    div().flex().items_center().h(px(TOP_ROW)).gap(px(8.))
+}
+
+/// A page title ("Inbox", a subject, "Settings")
+pub fn page_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(24.))
+        .line_height(px(30.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(INK))
+        .child(text.into())
+}
+
+/// Text actions at the end of a row, pulled out by their own padding so the
+/// words end on the column edge, level with the dates below
+pub fn trailing_actions() -> Div {
+    div().flex().flex_none().items_center().gap(px(2.)).mr(px(-8.))
 }
 
 /// Small text action ("Mark all done", "Done", "Pin")
@@ -49,10 +71,10 @@ pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
         .rounded(px(6.))
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(12.))
-        .text_color(c(LABEL))
+        .text_size(px(13.))
+        .text_color(c(DIM))
         .cursor_pointer()
-        .hover(move |s| s.bg(c(HOVER)).text_color(c(if accent_hover { ACCENT } else { BODY })))
+        .hover(move |s| s.bg(c(HOVER)).text_color(c(if accent_hover { ACCENT } else { INK })))
         .on_click(on_click)
         .child(label.into())
 }
@@ -92,7 +114,7 @@ pub fn popover_panel(width: f32) -> Div {
         .border_1()
         .border_color(c(EDGE))
         .bg(c(POPOVER))
-        .text_size(px(13.))
+        .text_size(px(13.5))
         .shadow(vec![BoxShadow {
             color: hsla(0., 0., 0., 0.5),
             offset: point(px(0.), px(16.)),
@@ -108,9 +130,10 @@ pub fn popover_label(label: impl Into<SharedString>) -> Div {
     div()
         .px(px(16.))
         .pt(px(4.))
-        .pb(px(8.))
-        .text_size(px(10.))
-        .text_color(c(HINT))
+        .pb(px(6.))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(LABEL))
         .child(label.into().to_uppercase())
 }
 
@@ -121,15 +144,15 @@ pub fn popover_item(id: impl Into<ElementId>, active: bool, on_click: OnClick) -
         .items_center()
         .gap(px(9.))
         .px(px(16.))
-        .py(px(6.))
+        .py(px(7.))
         .cursor_pointer()
-        .text_color(c(if active { INK } else { MUTED }))
+        .text_color(c(if active { INK } else { BODY }))
         .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
         .on_click(on_click)
 }
 
 pub fn popover_divider() -> Div {
-    div().my(px(8.)).h(px(1.)).bg(c(LINE))
+    div().my(px(8.)).h(px(1.)).bg(c(EDGE))
 }
 
 pub fn spacer() -> Div {
@@ -179,12 +202,13 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .rounded(px(8.))
         .px(px(18.))
         .py(px(7.))
-        .bg(c(ACCENT))
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(ON_ACCENT))
-        .when(!enabled, |d| d.opacity(0.4))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c(ACCENT_HOVER))).on_click(on_click))
+        // Disabled reads as a plain grey button, not a dimmed blue one
+        .when(!enabled, |d| d.bg(c(LINE_STRONG)).text_color(c(LABEL)))
+        .when(enabled, |d| {
+            d.bg(c(ACCENT)).text_color(c(ON_ACCENT)).cursor_pointer().hover(|s| s.bg(c(ACCENT_HOVER))).on_click(on_click)
+        })
         .child(label.into())
 }
 
@@ -195,8 +219,8 @@ pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, en
         .rounded(px(6.))
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(12.5))
-        .text_color(c(QUIET))
+        .text_size(px(13.))
+        .text_color(c(DIM))
         .when(!enabled, |d| d.opacity(0.4))
         .when(enabled, |d| {
             d.cursor_pointer().hover(|s| s.bg(c(LINE_STRONG)).text_color(c(BODY))).on_click(on_click)
@@ -218,7 +242,7 @@ pub fn pill() -> Div {
         .py(px(8.))
         .pl(px(16.))
         .pr(px(12.))
-        .text_size(px(12.5))
+        .text_size(px(13.))
         .text_color(c(STRONG))
         .shadow(vec![BoxShadow {
             color: hsla(0., 0., 0., 0.5),
@@ -253,4 +277,9 @@ pub fn spinner() -> Div {
         .rounded_full()
         .border(px(1.5))
         .border_color(c(META))
+}
+
+/// A keyboard shortcut or usage hint beside a control ("⌘,", "esc", "⏎ open")
+pub fn key_hint(text: impl Into<SharedString>) -> Div {
+    div().flex_none().whitespace_nowrap().text_size(px(11.5)).text_color(c(LABEL)).child(text.into())
 }

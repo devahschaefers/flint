@@ -27,6 +27,10 @@ use flint_html::HtmlWorker;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// Sender disc on each message; its height is also the header line's, so the
+/// name and date sit level with its centre
+const MESSAGE_AVATAR: f32 = 30.;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyMode {
     Collapsed,
@@ -169,7 +173,7 @@ impl FlintApp {
         if messages.is_empty() {
             // Loading, or deleted elsewhere: keep the chrome
             let back = self.back_link(cx).into_any_element();
-            return self.page("page-thread", true, div().child(back));
+            return self.page("page-thread", top_row().child(back));
         }
 
         let latest = messages.last().cloned().unwrap();
@@ -195,15 +199,11 @@ impl FlintApp {
         let (r_done, r_pin) = (r.clone(), r.clone());
         let mut col = div()
             .child(
-                div()
-                    .flex()
-                    .items_baseline()
+                top_row()
                     .child(self.back_link(cx))
                     .child(spacer())
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
+                        trailing_actions()
                             .when(in_inbox, |d| {
                                 d.child(text_action(
                                     "thread-done",
@@ -223,15 +223,7 @@ impl FlintApp {
                             )),
                     ),
             )
-            .child(
-                div()
-                    .mt(px(18.))
-                    .text_size(px(20.))
-                    .line_height(px(26.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(INK))
-                    .child(subject),
-            );
+            .child(page_title(subject).mt(px(12.)).mb(px(4.)));
 
         let n = messages.len();
         let expanded = self.thread().map(|t| t.expanded.clone()).unwrap_or_default();
@@ -250,8 +242,9 @@ impl FlintApp {
                     div()
                         .id(("draft-block", i))
                         .mx(px(-12.))
+                        .mt(px(12.))
                         .px(px(12.))
-                        .pb(px(8.))
+                        .pb(px(12.))
                         .rounded(px(10.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(ROW)))
@@ -263,7 +256,7 @@ impl FlintApp {
             }
         }
         col = col.child(self.render_reply(reply_label, window, cx));
-        self.page("page-thread", true, col)
+        self.page("page-thread", col)
     }
 
     /// "to you", "to you +2", "to Priya, Jake"
@@ -287,8 +280,9 @@ impl FlintApp {
 
         let header = div()
             .flex()
-            .items_baseline()
+            .items_center()
             .justify_between()
+            .min_h(px(MESSAGE_AVATAR))
             .gap(px(12.))
             .child(
                 div()
@@ -296,16 +290,16 @@ impl FlintApp {
                     .flex_wrap()
                     .items_baseline()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(INK))
                             .child(if own { "You".to_string() } else { id.name.clone() }),
                     )
-                    .child(div().min_w_0().max_w_full().text_size(px(12.)).text_color(c(LABEL)).child(format!("{}{cc}", self.recipients_label(m))))
-                    .when(is_draft, |d| d.child(div().ml(px(8.)).text_size(px(11.)).text_color(c(WARN)).child("Draft")))
+                    .child(div().min_w_0().max_w_full().text_size(px(13.)).text_color(c(META)).child(format!("{}{cc}", self.recipients_label(m))))
+                    .when(is_draft, |d| d.child(div().ml(px(6.)).text_size(px(12.)).text_color(c(WARN)).child("Draft")))
                     .children(send_status(m.state).map(|s| s.ml(px(8.))))
                     .when(m.state == MessageState::Failed, |d| {
                         let (retry, edit) = (m.clone(), m.clone());
@@ -314,7 +308,7 @@ impl FlintApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(2.))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(c(STRONG))
                                 .child(row_action(("retry", i), "Retry", false, Box::new(cx.listener(move |this, _, _, cx| this.retry_send(&retry, cx)))))
                                 .child(row_action(
@@ -330,7 +324,7 @@ impl FlintApp {
                         )
                     }),
             )
-            .child(div().flex_shrink_0().text_size(px(12.)).text_color(c(LABEL)).child(short_date(m.date_ms)));
+            .child(div().flex_shrink_0().text_size(px(12.5)).text_color(c(META)).child(short_date(m.date_ms)));
 
         let chips = self.attachment_chips(i, m, cx);
         let body: Option<AnyElement> = match &m.body_html {
@@ -346,21 +340,21 @@ impl FlintApp {
                     None if failed => html_view(("html", i), sanitize_for_display(html, true).html).into_any_element(),
                     None => self.html_placeholder().into_any_element(),
                 };
-                Some(div().mt(px(10.)).child(content).into_any_element())
+                Some(div().mt(px(8.)).child(content).into_any_element())
             }
             None => {
                 let text = if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text };
                 // A message that is only its attachments shows just the chips
-                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(10.)).child(plain_body(i, text)).into_any_element())
+                (!text.trim().is_empty() || chips.is_none()).then(|| div().mt(px(8.)).child(plain_body(i, text)).into_any_element())
             }
         };
 
         div()
             .flex()
             .gap(px(12.))
-            .mt(px(22.))
-            .when(!first, |d| d.border_t_1().border_color(c(LINE)).pt(px(20.)))
-            .child(avatar(id.initials.clone(), if own { BUTTON_HOVER } else { id.color }, 28.))
+            .mt(px(20.))
+            .when(!first, |d| d.border_t_1().border_color(c(LINE_STRONG)).pt(px(20.)))
+            .child(avatar(id.initials.clone(), if own { STACK } else { id.color }, MESSAGE_AVATAR))
             .child(div().min_w_0().flex_1().child(header).children(body).children(chips))
             .into_any_element()
     }
@@ -387,8 +381,8 @@ impl FlintApp {
             .min_w_0()
             .rounded(px(8.))
             .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(c(LABEL))
+            .text_size(px(14.))
+            .text_color(c(QUIET))
             .hover(|s| s.bg(c(ROW)).text_color(c(BODY)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(t) = this.thread_mut() {
@@ -396,10 +390,10 @@ impl FlintApp {
                 }
                 cx.notify();
             }))
-            .child(avatar(id.initials.clone(), if own { BUTTON_HOVER } else { id.color }, 28.).opacity(0.6))
+            .child(avatar(id.initials.clone(), if own { STACK } else { id.color }, MESSAGE_AVATAR).opacity(0.6))
             .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(if own { "You".to_string() } else { id.name }))
             .child(div().min_w_0().flex_1().truncate().child(first_line))
-            .child(div().flex_shrink_0().text_size(px(12.)).child(short_date(m.date_ms)))
+            .child(div().flex_shrink_0().text_size(px(12.5)).text_color(c(META)).child(short_date(m.date_ms)))
             .into_any_element()
     }
 
@@ -496,18 +490,18 @@ impl FlintApp {
                 let text = t.reply_text.clone();
                 div()
                     .id("reply-pill")
-                    .mt(px(36.))
-                    .h(px(44.))
+                    .mt(px(32.))
+                    .h(px(46.))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(16.))
-                    .rounded(px(22.))
+                    .px(px(18.))
+                    .rounded(px(23.))
                     .border_1()
-                    .border_color(c(LINE_STRONG))
+                    .border_color(c(EDGE))
                     .bg(c(PILL))
-                    .text_size(px(13.))
-                    .text_color(c(META))
+                    .text_size(px(14.))
+                    .text_color(c(QUIET))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(PILL_HOVER)))
                     .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.25), offset: point(px(0.), px(4.)), blur_radius: px(15.), spread_radius: px(0.), inset: false, }])
@@ -653,7 +647,7 @@ impl FlintApp {
                     .items_center()
                     .gap(px(12.))
                     .border_t_1()
-                    .border_color(c(LINE))
+                    .border_color(c(LINE_STRONG))
                     .px(px(14.))
                     .py(px(10.))
                     .child(
@@ -661,12 +655,11 @@ impl FlintApp {
                             .flex_none()
                             .px(px(16.))
                             .py(px(6.))
-                            .rounded(px(7.))
-                            .text_size(px(12.)),
+                            .rounded(px(7.)),
                     )
-                    .child(quiet_button("reply-cancel", "Cancel", true, Box::new(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))).flex_none().text_size(px(12.)))
+                    .child(quiet_button("reply-cancel", "Cancel", true, Box::new(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))).flex_none())
                     .child(spacer())
-                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(c(HINT)).child(editor::hint(if has_text { words } else { None }))),
+                    .child(key_hint(editor::hint(if has_text { words } else { None })).min_w_0().truncate()),
             )
             .into_any_element()
     }
@@ -708,7 +701,7 @@ pub fn selection_order(i: usize) -> u64 {
 
 /// text/plain body as paragraphs (blank lines separate; single newlines flow, as in the web view)
 fn plain_body(i: usize, text: &str) -> Div {
-    let mut col = div().flex().flex_col().gap(px(10.)).text_size(px(14.)).line_height(px(23.8)).text_color(c(BODY));
+    let mut col = div().flex().flex_col().gap(px(10.)).text_size(px(15.)).line_height(px(24.)).text_color(c(BODY));
     for (k, p) in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
         col = col.child(
             SelectableText::new(ElementId::Name(format!("plain-{i}-{k}").into()), p.replace('\n', " "))

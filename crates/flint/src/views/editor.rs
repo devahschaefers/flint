@@ -162,8 +162,8 @@ pub fn toolbar(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
         .flex_wrap()
         .items_center()
         .gap(px(2.))
-        .text_size(px(11.))
-        .text_color(c(QUIET))
+        .text_size(px(12.))
+        .text_color(c(DIM))
         .child(chip((prefix, 0usize), "¶", s(), EditOp::Paragraph))
         .child(chip((prefix, 1usize), bold("H1"), s(), EditOp::Heading))
         .child(chip((prefix, 2usize), bold("H2"), s(), EditOp::Subheading))
@@ -192,7 +192,7 @@ pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
         ("Image", "▣", EditOp::Image),
     ];
     let mut panel = crate::views::widgets::popover_panel(200.).child(
-        div().px(px(16.)).pb(px(6.)).text_size(px(10.)).text_color(c(HINT)).child("INSERT"),
+        crate::views::widgets::popover_label("Insert"),
     );
     for (i, (label, glyph, op)) in items.into_iter().enumerate() {
         let state = state.clone();
@@ -205,14 +205,14 @@ pub fn slash_menu(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
                 .px(px(16.))
                 .py(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
-                .text_color(c(MUTED))
+                .text_size(px(13.5))
+                .text_color(c(BODY))
                 .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
                     apply_slash(&state, op, window, cx);
                 })
-                .child(div().w(px(24.)).flex_shrink_0().text_size(px(11.)).text_color(c(QUIET)).child(glyph))
+                .child(div().w(px(24.)).flex_shrink_0().text_size(px(12.)).text_color(c(QUIET)).child(glyph))
                 .child(label),
         );
     }
@@ -225,8 +225,8 @@ pub fn editor_surface(state: &Entity<TextareaState>) -> Div {
         .px(px(16.))
         .pt(px(8.))
         .pb(px(14.))
-        .text_size(px(13.5))
-        .line_height(px(23.))
+        .text_size(px(14.5))
+        .line_height(px(24.))
         .text_color(c(BODY))
         .child(gpui_kit::base::Textarea::new(state))
 }
@@ -238,8 +238,8 @@ pub fn editor_surface_fill(state: &Entity<TextareaState>) -> Div {
         .px(px(16.))
         .pt(px(8.))
         .pb(px(14.))
-        .text_size(px(13.5))
-        .line_height(px(23.))
+        .text_size(px(14.5))
+        .line_height(px(24.))
         .text_color(c(BODY))
         .child(gpui_kit::base::Textarea::new(state))
 }

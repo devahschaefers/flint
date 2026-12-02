@@ -336,12 +336,12 @@ impl FlintApp {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.5))
-                                    .line_height(px(16.))
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
                                     .text_color(c(STRONG))
                                     .child(middle_truncate(&name, 34)),
                             )
-                            .child(div().text_size(px(11.)).line_height(px(14.)).text_color(c(LABEL)).child(status)),
+                            .child(div().text_size(px(11.5)).line_height(px(15.)).text_color(c(META)).child(status)),
                     )
                     .when(job == Some(AttJob::Busy), |d| d.opacity(0.85)),
             );

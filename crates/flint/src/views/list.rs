@@ -33,13 +33,13 @@ impl FlintApp {
     }
 
     /// Left margin: 9% of the window, widening only when interface zoom would
-    /// otherwise put the page under the icon strip (18 left + 28 wide + 18 clear)
+    /// otherwise put the page under the icon strip (17 left + 30 wide + 17 clear)
     pub fn page_left_gutter(&self) -> Pixels {
         (self.viewport.width * 0.09).max(px(64.))
     }
 
     /// The one layout: a scrolling column with generous side margins and no chrome
-    pub fn page(&self, id: &'static str, tight: bool, content: impl IntoElement) -> AnyElement {
+    pub fn page(&self, id: &'static str, content: impl IntoElement) -> AnyElement {
         div()
             .id(id)
             .size_full()
@@ -51,8 +51,8 @@ impl FlintApp {
                 div()
                     .pl(self.page_left_gutter())
                     .pr(relative(0.09))
-                    .pt(px(if tight { 26. } else { 32. }))
-                    .pb(px(if tight { 48. } else { 60. }))
+                    .pt(px(PAGE_TOP))
+                    .pb(px(60.))
                     .child(content),
             )
             .into_any_element()
@@ -61,7 +61,7 @@ impl FlintApp {
     pub fn render_list(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.connected() {
             let empty = self.render_no_account(cx);
-            return self.page("page-empty", false, empty);
+            return self.page("page-empty", empty);
         }
 
         // Infinite scroll: fetch the next page when the bottom is within 400px
@@ -85,7 +85,7 @@ impl FlintApp {
             Screen::Folder(folder) => self.render_folder(folder, cx),
             _ => div().into_any_element(),
         };
-        self.page("page-list", false, content)
+        self.page("page-list", content)
     }
 
     fn render_no_account(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -141,10 +141,9 @@ impl FlintApp {
         if !groups.is_empty() {
             col = col.child(
                 div()
-                    .mt(px(14.))
+                    .mt(px(18.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
                     .children(groups.iter().enumerate().map(|(i, g)| self.bundle_row(i, g, cx))),
             );
         }
@@ -163,15 +162,11 @@ impl FlintApp {
         let cat = category.to_string();
         div()
             .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(10.))
+                top_row()
                     .child(self.back_link(cx))
-                    .child(div().ml(px(4.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title.clone()))
                     .child(spacer())
                     .when(!threads.is_empty(), |d| {
-                        d.child(text_action(
+                        d.child(trailing_actions().child(text_action(
                             "mark-all-done",
                             "Mark all done",
                             false,
@@ -179,9 +174,10 @@ impl FlintApp {
                                 this.archive_group(cat.clone(), cx);
                                 this.go_inbox(window, cx);
                             })),
-                        ))
+                        )))
                     }),
             )
+            .child(page_title(title.clone()).mt(px(12.)))
             .children(self.thread_sections(&threads, cx))
             .when(empty, |d| d.child(empty_notice(format!("Nothing in {title}"))))
             .into_any_element()
@@ -237,12 +233,12 @@ impl FlintApp {
                 .id(key)
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(key, *h, cx)));
             let mut section = div().child(header.when(show_action, |d| {
-                d.child(spacer()).child(text_action(
+                d.child(spacer()).child(trailing_actions().font_weight(FontWeight::NORMAL).child(text_action(
                     ("section-done", si),
                     "Mark all done",
                     false,
                     Box::new(cx.listener(move |this, _, _, cx| this.section_done(bucket, refs.clone(), open_ended, cx))),
-                ))
+                )))
             }));
             for thread in items {
                 section = section.child(self.thread_row(ix, thread, cx));
@@ -268,10 +264,10 @@ impl FlintApp {
             .py(px(4.))
             .rounded(px(6.))
             .whitespace_nowrap()
-            .text_size(px(12.))
-            .text_color(c(LABEL))
+            .text_size(px(13.))
+            .text_color(c(QUIET))
             .cursor_pointer()
-            .hover(|s| s.bg(c(HOVER)).text_color(c(BODY)))
+            .hover(|s| s.bg(c(HOVER)).text_color(c(INK)))
             .on_click(cx.listener(|this, _, window, cx| {
                 if matches!(this.view, Screen::Group(_)) {
                     this.go_inbox(window, cx)
@@ -287,10 +283,8 @@ impl FlintApp {
     fn list_header(&mut self, title: &str, right: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let menu_open = self.popover == Some(Popover::Menu);
         let active = self.active_account.clone().and_then(|id| self.account(&id).cloned());
-        div()
-            .flex()
-            .items_baseline()
-            .gap(px(8.))
+        top_row()
+            .gap(px(10.))
             .child(
                 div()
                     .relative()
@@ -299,21 +293,20 @@ impl FlintApp {
                         div()
                             .id("header-title")
                             .flex()
-                            .items_baseline()
-                            .gap(px(4.))
+                            .items_center()
+                            .gap(px(8.))
+                            .mx(px(-8.))
+                            .px(px(8.))
+                            .rounded(px(7.))
                             .whitespace_nowrap()
-                            .border_b_1()
-                            .border_color(if menu_open { c(RULE_HOVER).into() } else { transparent_black() })
-                            .hover(|s| s.border_color(c(RULE_HOVER)))
                             .cursor_pointer()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(INK))
+                            .when(menu_open, |d| d.bg(c(HOVER)))
+                            .hover(|s| s.bg(c(HOVER)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_popover((!menu_open).then_some(Popover::Menu), cx)
                             }))
-                            .child(title.to_string())
-                            .child(div().text_size(px(11.)).text_color(c(HINT)).child(if menu_open { "▴" } else { "▾" })),
+                            .child(page_title(title.to_string()))
+                            .child(div().text_size(px(12.)).text_color(c(QUIET)).child(if menu_open { "▴" } else { "▾" })),
                     )
                     .when(menu_open, |d| d.child(self.header_menu(cx))),
             )
@@ -328,12 +321,12 @@ impl FlintApp {
                         .gap(px(4.))
                         .min_w(px(36.))
                         .rounded_full()
-                        .px(px(9.))
-                        .py(px(2.))
+                        .px(px(10.))
+                        .py(px(3.))
                         .bg(ca(ACCENT, 0.12))
                         .hover(|s| s.bg(ca(ACCENT, 0.2)))
                         .cursor_pointer()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(c(ACCENT_LIGHT))
                         .on_click(cx.listener(|this, _, window, cx| this.set_account(None, window, cx)))
                         .child(div().min_w_0().truncate().child(a.email.clone()))
@@ -342,7 +335,7 @@ impl FlintApp {
             })
             .child(spacer())
             .when_some(right, |d, r| {
-                d.child(div().flex_none().whitespace_nowrap().text_size(px(12.)).text_color(c(META)).child(r))
+                d.child(div().flex_none().whitespace_nowrap().text_size(px(13.)).text_color(c(META)).child(r))
             })
     }
 
@@ -359,14 +352,14 @@ impl FlintApp {
                 popover_item(("menu-folder", f as usize), view == Screen::Folder(f), Box::new(cx.listener(move |this, _, w, cx| this.open_folder(f, w, cx))))
                     .child(f.title())
                     .child(spacer())
-                    .when_some(f.shortcut(), |d, k| d.child(div().text_size(px(11.)).text_color(c(HINT)).child(k))),
+                    .when_some(f.shortcut(), |d, k| d.child(key_hint(k))),
             );
         }
         panel = panel.child(
             popover_item("menu-settings", false, Box::new(cx.listener(|this, _, w, cx| this.open_settings(w, cx))))
                 .child("Settings")
                 .child(spacer())
-                .child(div().text_size(px(11.)).text_color(c(HINT)).child("⌘,")),
+                .child(key_hint("⌘,")),
         );
         if self.accounts.len() > 1 {
             panel = panel.child(popover_divider()).child(popover_label("Accounts"));
@@ -401,8 +394,8 @@ impl FlintApp {
         }
         div()
             .absolute()
-            .left(px(0.))
-            .top(px(24.))
+            .left(px(-8.))
+            .top(px(TOP_ROW + 4.))
             .child(deferred(anchored().snap_to_window_with_margin(px(12.)).child(panel)).with_priority(1))
     }
 
@@ -415,53 +408,52 @@ impl FlintApp {
         let contacts = self.contacts.clone();
         let (open_cat, done_cat) = (group.category.clone(), group.category.clone());
 
-        let mut stack = div().flex().flex_shrink_0();
-        for (i, chip) in shown.iter().enumerate() {
-            let id = contacts.resolve(&chip.mailbox);
-            stack = stack.child(
-                avatar(id.initials, id.color, 18.)
-                    .border(px(1.5))
-                    .border_color(c(BG))
-                    .when(i > 0, |d| d.ml(px(-5.))),
-            );
-        }
+        // Each disc rings itself in the row's ground so the overlap reads on hover too
+        let ring = if self.hovered_row == Some(("bundle", ix)) { ROW } else { BG };
+        let mut stack = div().flex().flex_shrink_0().flex_row_reverse();
         if more > 0 {
-            stack = stack.child(avatar(format!("+{more}"), STACK, 18.).border(px(1.5)).border_color(c(BG)).ml(px(-5.)));
+            stack = stack.child(avatar(format!("+{more}"), STACK, 20.).border(px(1.5)).border_color(c(ring)).ml(px(-6.)));
+        }
+        for (i, chip) in shown.iter().enumerate().rev() {
+            let id = contacts.resolve(&chip.mailbox);
+            stack = stack.child(avatar(id.initials, id.color, 20.).border(px(1.5)).border_color(c(ring)).when(i > 0, |d| d.ml(px(-6.))));
         }
 
         let hovered = self.hovered_row == Some(("bundle", ix));
+        // The label starts on the page edge like the section labels; the
+        // senders sit at the right, where a conversation's date would be
         div()
             .id(("bundle", ix))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(("bundle", ix), *h, cx)))
             .mx(px(-12.))
             .px(px(12.))
-            .py(px(6.))
+            .h(px(38.))
             .flex()
             .items_center()
             .gap(px(10.))
             .rounded(px(8.))
             .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(c(DIM))
-            .hover(|s| s.bg(c(ROW)).text_color(c(BODY)))
+            .text_size(px(14.5))
+            .text_color(c(MUTED))
+            .hover(|s| s.bg(c(ROW)).text_color(c(INK)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_group(open_cat.clone(), window, cx)))
-            .child(stack)
             .child(div().whitespace_nowrap().child(label))
             .child(if group.unread > 0 {
-                div().whitespace_nowrap().text_color(c(ACCENT)).child(format!("{} new", group.unread))
+                div().whitespace_nowrap().text_size(px(13.)).text_color(c(ACCENT)).child(format!("{} new", group.unread))
             } else {
-                div().whitespace_nowrap().text_color(c(META)).child(group.count.to_string())
+                div().whitespace_nowrap().text_size(px(13.)).text_color(c(META)).child(group.count.to_string())
             })
             .child(spacer())
             .when(hovered, |d| {
-                d.child(div().text_size(px(12.)).text_color(c(STRONG)).child(row_action(
+                d.child(div().text_size(px(13.)).text_color(c(STRONG)).child(row_action(
                     ("bundle-done", ix),
                     "Mark all done",
                     false,
                     Box::new(cx.listener(move |this, _, _, cx| this.archive_group(done_cat.clone(), cx))),
                 )))
             })
-            .child(div().text_color(c(HINT)).child("→"))
+            .child(stack)
+            .child(div().w(px(14.)).flex_none().text_right().text_color(c(if hovered { BODY } else { LABEL })).child("→"))
             .into_any_element()
     }
 
@@ -505,7 +497,9 @@ impl FlintApp {
             .flex_shrink_0()
             .items_center()
             .gap(px(2.))
-            .text_size(px(12.5))
+            // The last verb's word ends where the date did
+            .mr(px(-7.))
+            .text_size(px(13.))
             .text_color(c(STRONG));
         if let Some((label, action, is_done)) = primary {
             let r2 = r.clone();
@@ -540,15 +534,7 @@ impl FlintApp {
                 })),
             ));
 
-        let meta = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.))
-            .when(t.has_attachments, |d| d.child(svg().path("icons/paperclip.svg").size(px(12.)).flex_shrink_0().text_color(c(META))))
-            .when(flagged, |d| d.child(div().text_size(px(9.)).text_color(c(META)).child("◆")))
-            .when(unread, |d| d.child(div().size(px(6.)).rounded_full().bg(c(ACCENT))))
-            .child(div().whitespace_nowrap().text_size(px(12.)).text_color(c(META)).child(short_date(t.latest_date_ms)));
+        let meta = row_meta(t.has_attachments, flagged, unread, short_date(t.latest_date_ms));
 
         let menu_ref = r.clone();
         div()
@@ -569,7 +555,7 @@ impl FlintApp {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(c(ROW)))
-            .when(archived, |d| d.opacity(0.45))
+            .when(archived, |d| d.opacity(0.5))
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(open_ref.clone(), window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -578,7 +564,7 @@ impl FlintApp {
                     this.show_context_menu(ev.position, entries, cx);
                 }),
             )
-            .child(avatar(identity.initials.clone(), identity.color, 26.))
+            .child(avatar(identity.initials.clone(), identity.color, ROW_AVATAR))
             .child(
                 div()
                     .flex()
@@ -600,15 +586,15 @@ impl FlintApp {
                                     .items_baseline()
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
-                                    .text_size(px(13.5))
+                                    .text_size(px(14.5))
                                     .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(INK)))
-                                    .when(!unread, |d| d.text_color(c(DIM)))
+                                    .when(!unread, |d| d.text_color(c(MUTED)))
                                     .child(name)
                                     .when(t.count > 1, |d| {
                                         d.child(
                                             div()
                                                 .ml(px(6.))
-                                                .text_size(px(12.))
+                                                .text_size(px(12.5))
                                                 .font_weight(FontWeight::NORMAL)
                                                 .text_color(c(META))
                                                 .child(t.count.to_string()),
@@ -619,12 +605,12 @@ impl FlintApp {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.5))
+                                    .text_size(px(14.5))
                                     .text_color(c(if unread { STRONG } else { QUIET }))
                                     .child(subject),
                             )
                             .when(t.latest.folder == Folder::Drafts, |d| {
-                                d.child(div().flex_shrink_0().text_size(px(11.)).text_color(c(WARN)).child("Draft"))
+                                d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c(WARN)).child("Draft"))
                             })
                             .children(send_status(t.latest.state)),
                     )
@@ -672,8 +658,8 @@ impl FlintApp {
                 }),
             )
             .child(match &resolved {
-                Some(id) => avatar(id.initials.clone(), id.color, 26.),
-                None => avatar("?", STACK, 26.),
+                Some(id) => avatar(id.initials.clone(), id.color, ROW_AVATAR),
+                None => avatar("?", STACK, ROW_AVATAR),
             })
             .child(
                 div()
@@ -690,8 +676,8 @@ impl FlintApp {
                             .items_baseline()
                             .gap(px(9.))
                             .overflow_hidden()
-                            .child(div().flex_shrink_0().whitespace_nowrap().text_size(px(13.5)).text_color(c(DIM)).child(name))
-                            .child(div().min_w_0().truncate().text_size(px(13.5)).text_color(c(QUIET)).child(subject)),
+                            .child(div().flex_shrink_0().whitespace_nowrap().text_size(px(14.5)).text_color(c(MUTED)).child(name))
+                            .child(div().min_w_0().truncate().text_size(px(14.5)).text_color(c(QUIET)).child(subject)),
                     )
                     .child(if hovered {
                         div()
@@ -699,17 +685,13 @@ impl FlintApp {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(2.))
-                            .text_size(px(12.5))
+                            .mr(px(-7.))
+                            .text_size(px(13.))
                             .text_color(c(STRONG))
                             .child(row_action(("draft-del", ix), "Delete", false, Box::new(cx.listener(move |this, _, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)))))
                             .child(row_action(("draft-open", ix), "Open", true, Box::new(cx.listener(move |this, _, w, cx| this.open_compose(Some(d_open2.clone()), None, w, cx)))))
                     } else {
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_size(px(12.))
-                            .text_color(c(META))
-                            .child(short_date(draft.date_ms))
+                        row_meta(false, false, false, short_date(draft.date_ms))
                     }),
             )
             .into_any_element()
@@ -751,7 +733,21 @@ pub fn can_mark_done(t: &WireThread) -> bool {
 }
 
 pub fn empty_notice(text: impl Into<SharedString>) -> Div {
-    div().py(px(60.)).text_center().text_size(px(13.)).text_color(c(LABEL)).child(text.into())
+    div().py(px(60.)).text_center().text_size(px(14.)).text_color(c(META)).child(text.into())
+}
+
+/// The right end of a row: marks, then a fixed unread-dot slot, then the date
+/// right-aligned in a fixed column, so dots and dates line up down the list
+fn row_meta(attachments: bool, flagged: bool, unread: bool, date: String) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.))
+        .when(attachments, |d| d.child(svg().path("icons/paperclip.svg").size(px(13.)).flex_shrink_0().text_color(c(META))))
+        .when(flagged, |d| d.child(div().text_size(px(10.)).text_color(ca(WARN, 0.85)).child("◆")))
+        .child(div().size(px(7.)).flex_none().rounded_full().when(unread, |d| d.bg(c(ACCENT))))
+        .child(div().min_w(px(58.)).whitespace_nowrap().text_right().text_size(px(12.5)).text_color(c(META)).child(date))
 }
 
 /// Compact lifecycle label for mail that hasn't reached Gmail (or failed to)
@@ -767,7 +763,7 @@ pub fn send_status(state: MessageState) -> Option<Div> {
             .flex_shrink_0()
             .items_center()
             .gap(px(6.))
-            .text_size(px(11.))
+            .text_size(px(12.))
             .text_color(c(if failed { DANGER } else { META }))
             .when(!failed, |d| d.child(spinner()))
             .child(label),

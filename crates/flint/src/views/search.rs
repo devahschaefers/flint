@@ -185,7 +185,7 @@ impl FlintApp {
         let loading = search.loading;
         let compose = self.compose_target();
         let contacts = self.contacts.clone();
-        let cap = |s: &str| div().px(px(18.)).pt(px(8.)).pb(px(2.)).text_size(px(10.)).text_color(c(HINT)).child(s.to_uppercase());
+        let cap = |s: &str| div().px(px(20.)).pt(px(10.)).pb(px(4.)).text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(c(LABEL)).child(s.to_uppercase());
 
         let mut list = div().id("search-results").min_h_0().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&search.scroll);
         if active && !results.is_empty() {
@@ -219,7 +219,7 @@ impl FlintApp {
                             }
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| this.search_open_result(i, window, cx)))
-                        .child(avatar(id.initials.clone(), id.color, 22.))
+                        .child(avatar(id.initials.clone(), id.color, 24.))
                         .child(
                             div()
                                 .flex()
@@ -227,7 +227,7 @@ impl FlintApp {
                                 .flex_1()
                                 .gap(px(8.))
                                 .overflow_hidden()
-                                .text_size(px(13.))
+                                .text_size(px(14.))
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -238,18 +238,18 @@ impl FlintApp {
                                 )
                                 .child(div().min_w_0().truncate().text_color(c(QUIET)).child(subject)),
                         )
-                        .child(div().flex_shrink_0().whitespace_nowrap().text_size(px(11.5)).text_color(c(LABEL)).child(short_date(t.latest_date_ms))),
+                        .child(div().flex_shrink_0().whitespace_nowrap().text_size(px(12.5)).text_color(c(META)).child(short_date(t.latest_date_ms))),
                 ));
             }
         }
         if active && results.is_empty() && !loading {
             list = list.child(
-                div().px(px(18.)).py(px(24.)).text_center().text_size(px(13.)).text_color(c(LABEL)).child(format!("No matches for “{settled}”")),
+                div().px(px(18.)).py(px(24.)).text_center().text_size(px(14.)).text_color(c(META)).child(format!("No matches for “{settled}”")),
             );
         }
         if let Some((_, name)) = compose {
             list = list
-                .child(cap("Actions").when(!results.is_empty(), |d| d.border_t_1().border_color(c(LINE)).pt(px(6.))))
+                .child(cap("Actions").when(!results.is_empty(), |d| d.border_t_1().border_color(c(LINE_STRONG)).pt(px(8.))))
                 .child(
                     div().px(px(10.)).pb(px(8.)).child(
                         div()
@@ -261,13 +261,13 @@ impl FlintApp {
                             .px(px(10.))
                             .py(px(7.))
                             .cursor_pointer()
-                            .text_size(px(13.))
+                            .text_size(px(14.))
                             .text_color(c(BRIGHT))
                             .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
                             .on_click(cx.listener(|this, _, window, cx| this.search_compose(window, cx)))
                             .child(format!("Compose to {name}"))
                             .child(spacer())
-                            .child(div().text_size(px(11.)).text_color(c(HINT)).child("⌘N")),
+                            .child(key_hint("⌘N")),
                     ),
                 );
         }
@@ -294,12 +294,12 @@ impl FlintApp {
                     .items_center()
                     .gap(px(10.))
                     .border_b_1()
-                    .border_color(c(LINE))
-                    .px(px(18.))
+                    .border_color(c(LINE_STRONG))
+                    .px(px(20.))
                     .py(px(4.))
-                    .child(svg().path("icons/search.svg").size(px(15.)).flex_shrink_0().text_color(c(LABEL)))
-                    .child(div().h(px(44.)).flex_1().flex().items_center().text_size(px(14.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
-                    .child(div().flex_shrink_0().text_size(px(11.)).text_color(c(HINT)).child("esc")),
+                    .child(svg().path("icons/search.svg").size(px(16.)).flex_shrink_0().text_color(c(QUIET)))
+                    .child(div().h(px(46.)).flex_1().flex().items_center().text_size(px(15.)).text_color(c(INK)).child(gpui_kit::base::Input::new(&input)))
+                    .child(key_hint("esc")),
             )
             .child(list)
             .child(
@@ -308,13 +308,11 @@ impl FlintApp {
                     .flex_shrink_0()
                     .gap(px(16.))
                     .border_t_1()
-                    .border_color(c(LINE))
-                    .px(px(18.))
+                    .border_color(c(LINE_STRONG))
+                    .px(px(20.))
                     .py(px(9.))
-                    .text_size(px(11.))
-                    .text_color(c(HINT))
-                    .child("↑↓ navigate")
-                    .child("⏎ open"),
+                    .child(key_hint("↑↓ navigate"))
+                    .child(key_hint("⏎ open")),
             );
 
         Some(

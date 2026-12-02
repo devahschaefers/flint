@@ -222,7 +222,7 @@ impl FlintApp {
         let field = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .mt(px(10.))
-                .child(div().mb(px(4.)).text_size(px(11.5)).text_color(c(LABEL)).child(label))
+                .child(div().mb(px(4.)).text_size(px(12.5)).text_color(c(META)).child(label))
                 .child(
                     div()
                         .h(px(34.))
@@ -231,8 +231,8 @@ impl FlintApp {
                         .items_center()
                         .rounded(px(7.))
                         .border_1()
-                        .border_color(c(LINE_STRONG))
-                        .text_size(px(13.))
+                        .border_color(c(EDGE))
+                        .text_size(px(14.))
                         .text_color(c(STRONG))
                         .child(gpui_kit::base::Input::new(state)),
                 )
@@ -289,8 +289,19 @@ impl FlintApp {
         let icloud_form = s.icloud.as_ref().map(|f| self.render_icloud_form(f, cx));
         let icloud_open = icloud_form.is_some();
         let connected = self.connected();
-        let label = |t: &'static str| div().mt(px(24.)).mb(px(6.)).text_size(px(11.)).text_color(c(LABEL)).child(t);
-        let row = || div().flex().items_center().py(px(9.));
+        let label = |t: &'static str| {
+            div()
+                .mt(px(30.))
+                .mb(px(4.))
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(c(LINE_STRONG))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(QUIET))
+                .child(t)
+        };
+        let row = || div().flex().items_center().min_h(px(44.));
         let _ = window;
 
         let mut accounts = div();
@@ -301,14 +312,15 @@ impl FlintApp {
                 div()
                     .id(("settings-acct", i))
                     .group("acct")
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .py(px(9.))
-                    .child(avatar(initials_of(&a.name), parse_hex(&a.color), 26.))
-                    .child(div().truncate().text_size(px(13.5)).text_color(c(STRONG)).child(a.name.clone()))
+                    .min_h(px(48.))
+                    .child(avatar(initials_of(&a.name), parse_hex(&a.color), ROW_AVATAR))
+                    .child(div().truncate().text_size(px(14.5)).text_color(c(STRONG)).child(a.name.clone()))
                     .child(spacer())
-                    .child(div().truncate().text_size(px(12.)).text_color(c(META)).child(match a.provider.as_str() {
+                    .child(div().truncate().text_size(px(13.)).text_color(c(META)).child(match a.provider.as_str() {
                         "gmail" => a.email.clone(),
                         "icloud" => format!("{} · iCloud", a.email),
                         _ => format!("{} · IMAP", a.email),
@@ -317,15 +329,18 @@ impl FlintApp {
                         d.child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(12.))
+                                .text_size(px(13.))
                                 .text_color(c(LABEL))
                                 .child(format!("{} {}", group_thousands(st.message_count), if st.backfill_done { "synced" } else { "syncing…" })),
                         )
                     })
                     .child(
+                        // Hangs past the column's edge, so the row's text ends
+                        // level with the toggles below
                         div()
                             .id(("remove-acct", i))
-                            .my(px(-4.))
+                            .absolute()
+                            .right(px(-34.))
                             .rounded(px(5.))
                             .px(px(6.))
                             .py(px(2.))
@@ -345,12 +360,12 @@ impl FlintApp {
             .id("add-gmail")
             .mx(px(-12.))
             .px(px(12.))
-            .py(px(9.))
+            .h(px(38.))
             .flex()
             .items_center()
             .gap(px(8.))
             .rounded(px(8.))
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(c(if busy { LABEL } else { ACCENT }))
             .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c(ROW))).on_click(cx.listener(|this, _, _, cx| this.add_account(cx))))
             .when(busy, |d| d.child(spinner()).child("Waiting for Google sign-in in your browser…"))
@@ -360,11 +375,11 @@ impl FlintApp {
             .id("add-icloud")
             .mx(px(-12.))
             .px(px(12.))
-            .py(px(9.))
+            .h(px(38.))
             .flex()
             .items_center()
             .rounded(px(8.))
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(c(if busy { LABEL } else { ACCENT }))
             .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c(ROW))).on_click(cx.listener(|this, _, w, cx| this.open_icloud_form(w, cx))))
             .child("+ Add iCloud account");
@@ -372,34 +387,35 @@ impl FlintApp {
         let prefs = div()
             .child(
                 row()
-                    .child(div().text_size(px(13.5)).text_color(c(STRONG)).child("Hide done emails"))
+                    .child(div().text_size(px(14.5)).text_color(c(STRONG)).child("Hide done emails"))
                     .child(spacer())
                     .child(toggle("toggle-hide-done", self.hide_done, Box::new(cx.listener(|this, _, w, cx| this.toggle_hide_done(w, cx))))),
             )
             .child(
                 row()
-                    .child(div().text_size(px(13.5)).text_color(c(STRONG)).child("Show word count while composing"))
+                    .child(div().text_size(px(14.5)).text_color(c(STRONG)).child("Show word count while composing"))
                     .child(spacer())
                     .child(toggle("toggle-words", self.show_word_count, Box::new(cx.listener(|this, _, _, cx| this.toggle_word_count(cx))))),
             )
-            .child(div().pt(px(9.)).pb(px(4.)).text_size(px(13.5)).text_color(c(STRONG)).child("Signature"))
+            .child(div().pt(px(12.)).pb(px(8.)).text_size(px(14.5)).text_color(c(STRONG)).child("Signature"))
             .child(
                 div()
-                    .min_h(px(44.))
+                    .min_h(px(48.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(c(LINE_STRONG))
+                    .border_color(c(EDGE))
+                    .bg(c(PILL))
                     .px(px(12.))
                     .py(px(10.))
-                    .text_size(px(13.))
-                    .line_height(px(21.))
-                    .text_color(c(DIM))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(c(BODY))
                     .child(gpui_kit::base::Textarea::new(&signature)),
             );
 
         let content = div()
-            .child(self.back_link(cx))
-            .child(div().mt(px(18.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child("Settings"))
+            .child(top_row().child(self.back_link(cx)))
+            .child(page_title("Settings").mt(px(12.)))
             .child(
                 div()
                     .max_w(px(640.))
@@ -408,17 +424,17 @@ impl FlintApp {
                     .child(add)
                     .when(!icloud_open, |d| d.child(add_icloud))
                     .when_some(icloud_form, |d, f| d.child(f))
-                    .when_some(error, |d, e| d.child(div().py(px(8.)).text_size(px(12.)).text_color(c(DANGER)).child(e)))
+                    .when_some(error, |d, e| d.child(div().py(px(8.)).text_size(px(13.)).text_color(c(DANGER)).child(e)))
                     .when(!connected && !busy, |d| {
-                        d.child(div().py(px(4.)).text_size(px(12.)).text_color(c(LABEL)).child("No account connected yet — add Gmail or iCloud to start syncing."))
+                        d.child(div().py(px(4.)).text_size(px(13.)).text_color(c(META)).child("No account connected yet — add Gmail or iCloud to start syncing."))
                     })
                     .child(label("Preferences"))
                     .child(prefs)
                     .child(label("About"))
                     .child(
                         div()
-                            .py(px(9.))
-                            .text_size(px(12.))
+                            .py(px(10.))
+                            .text_size(px(13.))
                             .text_color(c(META))
                             .child(format!(
                                 "Flint · v{}{} · {}",
@@ -429,7 +445,7 @@ impl FlintApp {
                             )),
                     ),
             );
-        self.page("page-settings", true, content)
+        self.page("page-settings", content)
     }
 }
 

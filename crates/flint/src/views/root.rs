@@ -58,7 +58,7 @@ impl Render for FlintApp {
             .child(
                 div()
                     .id("drag-band")
-                    .h(px(30.))
+                    .h(px(DRAG_BAND))
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |ev, window, _| {
                         if ev.click_count >= 2 {
@@ -114,25 +114,26 @@ impl FlintApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
+                .size(px(30.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .text_color(c(if active { MUTED } else { LABEL }))
+                .text_color(c(if active { BODY } else { QUIET }))
                 .when(active, |d| d.bg(c(HOVER)))
-                .hover(|s| s.bg(c(HOVER)).text_color(c(MUTED)))
-                .child(svg().path(icon).size(px(15.)).text_color(c(if active { MUTED } else { LABEL })))
+                .hover(|s| s.bg(c(HOVER)).text_color(c(BODY)))
+                .child(svg().path(icon).size(px(16.)).text_color(c(if active { BODY } else { QUIET })))
         };
         let filter_open = self.popover == Some(Popover::Filter);
         let filter_active = self.active_account.is_some();
 
         div()
             .absolute()
-            .left(px(18.))
-            .top(px(52.))
+            .left(px(17.))
+            // The first glyph sits level with every page's first row
+            .top(px(DRAG_BAND + PAGE_TOP))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .when(self.accounts.len() > 1, |d| {
                 d.child(
                     div()
@@ -198,7 +199,7 @@ impl FlintApp {
         }
         div()
             .absolute()
-            .left(px(36.))
+            .left(px(38.))
             .top(px(0.))
             .child(deferred(anchored().snap_to_window_with_margin(px(12.)).child(panel)).with_priority(1))
     }

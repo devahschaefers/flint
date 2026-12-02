@@ -205,9 +205,9 @@ impl FlintApp {
         let slash = slash_active(body.read(cx));
         let words = self.show_word_count.then(|| editor::word_count(&comp.body_text));
 
-        let field_row = |content: AnyElement| div().flex_shrink_0().border_b_1().border_color(c(LINE)).px(px(16.)).child(content);
+        let field_row = |content: AnyElement| div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(16.)).child(content);
         let input_box = |state: &Entity<InputState>| {
-            div().h(px(40.)).flex().items_center().text_size(px(13.)).text_color(c(STRONG)).child(gpui_kit::base::Input::new(state))
+            div().h(px(42.)).flex().items_center().text_size(px(14.)).text_color(c(STRONG)).child(gpui_kit::base::Input::new(state))
         };
 
         let from_label = div()
@@ -218,19 +218,19 @@ impl FlintApp {
             .text_color(c(STRONG))
             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(c(parse_hex(&account.color))))
             .child(div().truncate().child(account.name.clone()))
-            .child(div().truncate().text_color(c(LABEL)).child(format!("· {}", account.email)));
+            .child(div().truncate().text_color(c(META)).child(account.email.clone()));
 
         let from_row = div()
             .flex_shrink_0()
-            .h(px(40.))
+            .h(px(42.))
             .flex()
             .items_center()
             .gap(px(12.))
             .border_b_1()
-            .border_color(c(LINE))
+            .border_color(c(LINE_STRONG))
             .px(px(16.))
-            .text_size(px(13.))
-            .child(div().text_color(c(LABEL)).child("From"))
+            .text_size(px(14.))
+            .child(div().text_color(c(META)).child("From"))
             .child(if locked_from {
                 // A reply draft stays on the account that owns its thread
                 from_label.into_any_element()
@@ -251,7 +251,7 @@ impl FlintApp {
                                 cx.notify();
                             }))
                             .child(from_label)
-                            .child(div().text_size(px(11.)).text_color(c(LABEL)).child("▾")),
+                            .child(div().text_size(px(11.)).text_color(c(META)).child("▾")),
                     )
                     .when(from_menu, |d| {
                         let mut panel = popover_panel(220.).text_color(c(MUTED));
@@ -283,13 +283,13 @@ impl FlintApp {
                     .items_center()
                     .gap(px(6.))
                     .rounded_full()
-                    .bg(c(LINE))
+                    .bg(c(LINE_STRONG))
                     .py(px(3.))
-                    .pl(px(6.))
+                    .pl(px(4.))
                     .pr(px(10.))
-                    .text_size(px(11.))
+                    .text_size(px(12.5))
                     .text_color(c(BRIGHT))
-                    .child(avatar(id.initials.clone(), id.color, 16.))
+                    .child(avatar(id.initials.clone(), id.color, 18.))
                     .child(id.name)
             }))
         });
@@ -318,16 +318,22 @@ impl FlintApp {
                     .items_center()
                     .justify_between()
                     .px(px(16.))
-                    .pt(px(14.))
-                    .pb(px(6.))
-                    .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(INK)).child(title))
                     .child(
                         div()
                             .id("composer-close")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(26.))
+                            .mr(px(-6.))
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .text_size(px(13.))
                             .text_color(c(QUIET))
-                            .hover(|s| s.text_color(c(INK)))
+                            .hover(|s| s.bg(c(HOVER_STRONG)).text_color(c(INK)))
                             .on_click(cx.listener(|this, _, window, cx| this.composer_close(window, cx)))
                             .child("✕"),
                     ),
@@ -335,7 +341,7 @@ impl FlintApp {
             .child(from_row)
             .child(field_row(div().child(input_box(&to)).children(chips).into_any_element()))
             .child(field_row(input_box(&subject).into_any_element()))
-            .child(div().flex_shrink_0().border_b_1().border_color(c(LINE)).px(px(10.)).pt(px(8.)).pb(px(4.)).child(toolbar("compose-tb", &body)))
+            .child(div().flex_shrink_0().border_b_1().border_color(c(LINE_STRONG)).px(px(10.)).py(px(6.)).child(toolbar("compose-tb", &body)))
             .child(
                 div()
                     .relative()
@@ -353,14 +359,13 @@ impl FlintApp {
                     .items_center()
                     .gap(px(14.))
                     .border_t_1()
-                    .border_color(c(LINE))
+                    .border_color(c(LINE_STRONG))
                     .px(px(16.))
-                    .pt(px(12.))
-                    .pb(px(16.))
+                    .py(px(12.))
                     .child(primary_button("compose-send", "Send", can_send, Box::new(cx.listener(|this, _, window, cx| this.composer_send(window, cx)))).flex_none())
                     .child(quiet_button("compose-save", "Save draft", has_content, Box::new(cx.listener(|this, _, window, cx| this.composer_save_draft(window, cx)))).flex_none())
                     .child(spacer())
-                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(c(HINT)).child(editor::hint(words))),
+                    .child(key_hint(editor::hint(words)).min_w_0().truncate()),
             );
 
         Some(

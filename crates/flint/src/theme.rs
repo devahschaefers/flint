@@ -8,10 +8,19 @@ use gpui_kit::{rgb, rgba, Rgba};
 pub const FONT: &str = "Helvetica Neue";
 pub const MONO: &str = "Menlo";
 
+// Page rhythm: every page's first line (title, or back link + actions) sits in
+// a row this tall, this far below the drag band, level with the icon strip
+/// The band under the traffic lights that drags the window
+pub const DRAG_BAND: f32 = 30.;
+pub const PAGE_TOP: f32 = 24.;
+pub const TOP_ROW: f32 = 30.;
+/// Avatar column of every list row; bundle labels and section labels align to it
+pub const ROW_AVATAR: f32 = 28.;
+
 // Grounds, darkest to lightest
 pub const BG: u32 = 0x151515;
 pub const PILL: u32 = 0x1a1a1a;
-pub const ROW: u32 = 0x1b1b1b;
+pub const ROW: u32 = 0x1f1f1f;
 pub const PANEL: u32 = 0x1c1c1c;
 pub const POPOVER: u32 = 0x1d1d1d;
 pub const PILL_HOVER: u32 = 0x1e1e1e;
@@ -33,9 +42,9 @@ pub const BRIGHT: u32 = 0xbbbbbb;
 pub const MUTED: u32 = 0xaaaaaa;
 pub const DIM: u32 = 0x999999;
 pub const QUIET: u32 = 0x888888;
-pub const META: u32 = 0x777777;
-pub const LABEL: u32 = 0x666666;
-pub const HINT: u32 = 0x555555;
+pub const META: u32 = 0x7d7d7d;
+pub const LABEL: u32 = 0x707070;
+pub const HINT: u32 = 0x5e5e5e;
 
 // The one accent
 pub const ACCENT: u32 = 0x6f9df0;
