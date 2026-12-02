@@ -17,6 +17,8 @@ pub const TOP_ROW: f32 = 30.;
 /// Button heights: a filled button ("Send"), and a text action or row verb
 pub const BUTTON: f32 = 34.;
 pub const BUTTON_SMALL: f32 = 30.;
+/// The filter / search / compose glyphs in the strip under the traffic lights
+pub const STRIP_BUTTON: f32 = 36.;
 /// Side padding of text actions; rows pull them out by this much so the word
 /// ends on the column edge
 pub const BUTTON_PAD: f32 = 10.;

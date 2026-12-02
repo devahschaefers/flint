@@ -114,22 +114,22 @@ impl FlintApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(30.))
-                .rounded(px(7.))
+                .size(px(STRIP_BUTTON))
+                .rounded(px(9.))
                 .cursor_pointer()
                 .text_color(c(if active { BODY } else { QUIET }))
                 .when(active, |d| d.bg(c(HOVER)))
                 .hover(|s| s.bg(c(HOVER)).text_color(c(BODY)))
-                .child(svg().path(icon).size(px(16.)).text_color(c(if active { BODY } else { QUIET })))
+                .child(svg().path(icon).size(px(18.)).text_color(c(if active { BODY } else { QUIET })))
         };
         let filter_open = self.popover == Some(Popover::Filter);
         let filter_active = self.active_account.is_some();
 
         div()
             .absolute()
-            .left(px(17.))
-            // The first glyph sits level with every page's first row
-            .top(px(DRAG_BAND + PAGE_TOP))
+            .left(px(14.))
+            // The first glyph is centred on every page's first row
+            .top(px(DRAG_BAND + PAGE_TOP - (STRIP_BUTTON - TOP_ROW) / 2.))
             .flex()
             .flex_col()
             .items_center()
@@ -147,9 +147,9 @@ impl FlintApp {
                                     d.child(
                                         div()
                                             .absolute()
-                                            .right(px(3.))
-                                            .top(px(3.))
-                                            .size(px(6.))
+                                            .right(px(5.))
+                                            .top(px(5.))
+                                            .size(px(7.))
                                             .rounded_full()
                                             .bg(c(ACCENT)),
                                     )
@@ -199,7 +199,7 @@ impl FlintApp {
         }
         div()
             .absolute()
-            .left(px(38.))
+            .left(px(STRIP_BUTTON + 8.))
             .top(px(0.))
             .child(deferred(anchored().snap_to_window_with_margin(px(12.)).child(panel)).with_priority(1))
     }

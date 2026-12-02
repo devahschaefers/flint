@@ -33,7 +33,7 @@ impl FlintApp {
     }
 
     /// Left margin: 9% of the window, widening only when interface zoom would
-    /// otherwise put the page under the icon strip (17 left + 30 wide + 17 clear)
+    /// otherwise put the page under the icon strip (14 left + 36 wide + 14 clear)
     pub fn page_left_gutter(&self) -> Pixels {
         (self.viewport.width * 0.09).max(px(64.))
     }
