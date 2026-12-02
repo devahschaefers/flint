@@ -233,7 +233,7 @@ impl FlintApp {
                 .id(key)
                 .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(key, *h, cx)));
             let mut section = div().child(header.when(show_action, |d| {
-                d.child(spacer()).child(trailing_actions().font_weight(FontWeight::NORMAL).child(text_action(
+                d.child(spacer()).child(trailing_actions().child(text_action(
                     ("section-done", si),
                     "Mark all done",
                     false,
