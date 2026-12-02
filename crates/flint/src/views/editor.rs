@@ -136,10 +136,10 @@ fn chip(id: impl Into<ElementId>, label: impl IntoElement, state: Entity<Textare
         .flex()
         .items_center()
         .justify_center()
-        .h(px(24.))
-        .min_w(px(26.))
-        .px(px(7.))
-        .rounded(px(5.))
+        .h(px(30.))
+        .min_w(px(30.))
+        .px(px(8.))
+        .rounded(px(7.))
         .cursor_pointer()
         .hover(|s| s.bg(ca(INK, 0.1)).text_color(c(INK)))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -150,7 +150,7 @@ fn chip(id: impl Into<ElementId>, label: impl IntoElement, state: Entity<Textare
 }
 
 fn divider() -> Div {
-    div().mx(px(4.)).h(px(14.)).w(px(1.)).bg(c(EDGE))
+    div().mx(px(5.)).h(px(16.)).w(px(1.)).bg(c(EDGE))
 }
 
 /// Persistent formatting toolbar: glyphs, not icons
@@ -162,7 +162,7 @@ pub fn toolbar(prefix: &'static str, state: &Entity<TextareaState>) -> Div {
         .flex_wrap()
         .items_center()
         .gap(px(2.))
-        .text_size(px(12.))
+        .text_size(px(13.))
         .text_color(c(DIM))
         .child(chip((prefix, 0usize), "¶", s(), EditOp::Paragraph))
         .child(chip((prefix, 1usize), bold("H1"), s(), EditOp::Heading))

@@ -59,17 +59,19 @@ pub fn page_title(text: impl Into<SharedString>) -> Div {
 /// Text actions at the end of a row, pulled out by their own padding so the
 /// words end on the column edge, level with the dates below
 pub fn trailing_actions() -> Div {
-    div().flex().flex_none().items_center().gap(px(2.)).mr(px(-8.))
+    div().flex().flex_none().items_center().gap(px(2.)).mr(px(-BUTTON_PAD))
 }
 
 /// Small text action ("Mark all done", "Done", "Pin")
 pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent_hover: bool, on_click: OnClick) -> Stateful<Div> {
     div()
         .id(id)
+        .flex()
+        .items_center()
+        .h(px(BUTTON_SMALL))
         .whitespace_nowrap()
-        .rounded(px(6.))
-        .px(px(8.))
-        .py(px(4.))
+        .rounded(px(7.))
+        .px(px(BUTTON_PAD))
         .text_size(px(13.))
         .text_color(c(DIM))
         .cursor_pointer()
@@ -82,9 +84,11 @@ pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
 pub fn row_action(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: bool, on_click: OnClick) -> Stateful<Div> {
     div()
         .id(id)
-        .rounded(px(5.))
-        .px(px(7.))
-        .py(px(2.))
+        .flex()
+        .items_center()
+        .h(px(BUTTON_SMALL))
+        .rounded(px(7.))
+        .px(px(BUTTON_PAD))
         .cursor_pointer()
         .when(accent, |d| d.text_color(c(ACCENT)))
         .hover(|s| s.bg(c(LINE_STRONG)).text_color(c(ACCENT)))
@@ -171,14 +175,14 @@ pub fn check() -> Div {
     div().text_color(c(ACCENT)).child("✓")
 }
 
-/// 32×18 switch: accent when on, dark when off
+/// 36×20 switch: accent when on, dark when off
 pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
         .flex_shrink_0()
-        .w(px(32.))
-        .h(px(18.))
+        .w(px(36.))
+        .h(px(20.))
         .rounded_full()
         .cursor_pointer()
         .bg(c(if on { ACCENT } else { OFF }))
@@ -187,8 +191,8 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful
             div()
                 .absolute()
                 .top(px(2.))
-                .left(px(if on { 16. } else { 2. }))
-                .size(px(14.))
+                .left(px(if on { 18. } else { 2. }))
+                .size(px(16.))
                 .rounded_full()
                 .bg(c(INK)),
         )
@@ -198,10 +202,15 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, on_click: OnClick) -> Stateful
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
     div()
         .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(BUTTON))
+        .min_w(px(76.))
         .rounded(px(8.))
         .px(px(18.))
-        .py(px(7.))
-        .text_size(px(13.))
+        .text_size(px(13.5))
         .font_weight(FontWeight::SEMIBOLD)
         // Disabled reads as a plain grey button, not a dimmed blue one
         .when(!enabled, |d| d.bg(c(LINE_STRONG)).text_color(c(LABEL)))
@@ -215,10 +224,13 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>, 
 pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool, on_click: OnClick) -> Stateful<Div> {
     div()
         .id(id)
-        .rounded(px(6.))
-        .px(px(8.))
-        .py(px(4.))
-        .text_size(px(13.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(BUTTON))
+        .rounded(px(8.))
+        .px(px(12.))
+        .text_size(px(13.5))
         .text_color(c(DIM))
         .when(!enabled, |d| d.opacity(0.4))
         .when(enabled, |d| {
@@ -239,8 +251,8 @@ pub fn pill() -> Div {
         .border_color(c(EDGE))
         .bg(c(HOVER_STRONG))
         .py(px(8.))
-        .pl(px(16.))
-        .pr(px(12.))
+        .pl(px(18.))
+        .pr(px(8.))
         .text_size(px(13.))
         .text_color(c(STRONG))
         .shadow(vec![BoxShadow {
@@ -256,10 +268,12 @@ pub fn pill_button(id: impl Into<ElementId>, label: impl Into<SharedString>, pri
     div()
         .id(id)
         .flex_none()
-        .rounded(px(6.))
-        .px(px(8.))
-        .py(px(3.))
-        .my(px(-3.))
+        .flex()
+        .items_center()
+        .h(px(BUTTON_SMALL))
+        .rounded(px(7.))
+        .px(px(BUTTON_PAD))
+        .my(px(-4.))
         .cursor_pointer()
         .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(ACCENT)))
         .when(!primary, |d| d.text_color(c(QUIET)))

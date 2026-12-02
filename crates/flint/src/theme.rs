@@ -14,8 +14,16 @@ pub const MONO: &str = "Menlo";
 pub const DRAG_BAND: f32 = 30.;
 pub const PAGE_TOP: f32 = 24.;
 pub const TOP_ROW: f32 = 30.;
+/// Button heights: a filled button ("Send"), and a text action or row verb
+pub const BUTTON: f32 = 34.;
+pub const BUTTON_SMALL: f32 = 30.;
+/// Side padding of text actions; rows pull them out by this much so the word
+/// ends on the column edge
+pub const BUTTON_PAD: f32 = 10.;
 /// Avatar column of every list row; bundle labels and section labels align to it
 pub const ROW_AVATAR: f32 = 28.;
+/// One conversation row
+pub const ROW_HEIGHT: f32 = 48.;
 
 // Grounds, darkest to lightest
 pub const BG: u32 = 0x151515;

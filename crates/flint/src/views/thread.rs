@@ -560,11 +560,10 @@ impl FlintApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(24.))
-                .w(px(26.))
-                .rounded(px(5.))
+                .size(px(30.))
+                .rounded(px(7.))
                 .cursor_pointer()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .text_color(c(QUIET))
                 .hover(|s| s.bg(ca(INK, 0.1)).text_color(c(INK)))
                 .child(glyph)
@@ -621,8 +620,8 @@ impl FlintApp {
                 div()
                     .absolute()
                     .right(px(8.))
-                    // Level with the toolbar row (its padding is also 12)
-                    .top(px(12.))
+                    // Level with the toolbar row
+                    .top(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -631,7 +630,7 @@ impl FlintApp {
                     })))
                     .child(corner("reply-close", "✕").on_click(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))),
             )
-            .child(div().flex_none().pl(px(10.)).pr(px(80.)).pt(px(12.)).pb(px(2.)).child(toolbar("reply-tb", &reply)))
+            .child(div().flex_none().pl(px(10.)).pr(px(80.)).pt(px(10.)).pb(px(2.)).child(toolbar("reply-tb", &reply)))
             .child(
                 div()
                     .relative()
@@ -653,9 +652,6 @@ impl FlintApp {
                     .child(
                         primary_button("reply-send", "Send", has_text, Box::new(cx.listener(|this, _, window, cx| this.reply_send(window, cx))))
                             .flex_none()
-                            .px(px(16.))
-                            .py(px(6.))
-                            .rounded(px(7.)),
                     )
                     .child(quiet_button("reply-cancel", "Cancel", true, Box::new(cx.listener(|this, _, window, cx| this.set_reply_mode(ReplyMode::Collapsed, window, cx)))).flex_none())
                     .child(spacer())
