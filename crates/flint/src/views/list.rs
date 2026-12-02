@@ -536,7 +536,7 @@ impl FlintApp {
                 })),
             ));
 
-        let meta = row_meta(t.has_attachments, flagged, unread, short_date(t.latest_date_ms));
+        let meta = row_meta(t.has_attachments, flagged, short_date(t.latest_date_ms));
 
         let menu_ref = r.clone();
         div()
@@ -552,6 +552,7 @@ impl FlintApp {
             .px(px(12.))
             // Fixed, so swapping the date for taller verbs on hover moves nothing
             .h(px(ROW_HEIGHT))
+            .relative()
             .flex()
             .items_center()
             .gap(px(12.))
@@ -567,6 +568,19 @@ impl FlintApp {
                     this.show_context_menu(ev.position, entries, cx);
                 }),
             )
+            // Unread dot hangs in the margin left of the row, the row's own gap
+            // from the avatar, so names and avatars stay aligned down the list
+            .when(unread, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(-UNREAD_DOT))
+                        .top(px((ROW_HEIGHT - UNREAD_DOT) / 2.))
+                        .size(px(UNREAD_DOT))
+                        .rounded_full()
+                        .bg(c(ACCENT)),
+                )
+            })
             .child(avatar(identity.initials.clone(), identity.color, ROW_AVATAR))
             .child(
                 div()
@@ -695,7 +709,7 @@ impl FlintApp {
                             .child(row_action(("draft-del", ix), "Delete", false, Box::new(cx.listener(move |this, _, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)))))
                             .child(row_action(("draft-open", ix), "Open", true, Box::new(cx.listener(move |this, _, w, cx| this.open_compose(Some(d_open2.clone()), None, w, cx)))))
                     } else {
-                        row_meta(false, false, false, short_date(draft.date_ms))
+                        row_meta(false, false, short_date(draft.date_ms))
                     }),
             )
             .into_any_element()
@@ -740,9 +754,11 @@ pub fn empty_notice(text: impl Into<SharedString>) -> Div {
     div().py(px(60.)).text_center().text_size(px(14.)).text_color(c(META)).child(text.into())
 }
 
-/// The right end of a row: marks, then a fixed unread-dot slot, then the date
-/// right-aligned in a fixed column, so dots and dates line up down the list
-fn row_meta(attachments: bool, flagged: bool, unread: bool, date: String) -> Div {
+const UNREAD_DOT: f32 = 7.;
+
+/// The right end of a row: marks, then the date right-aligned in a fixed
+/// column, so dates line up down the list
+fn row_meta(attachments: bool, flagged: bool, date: String) -> Div {
     div()
         .flex()
         .flex_shrink_0()
@@ -750,7 +766,6 @@ fn row_meta(attachments: bool, flagged: bool, unread: bool, date: String) -> Div
         .gap(px(8.))
         .when(attachments, |d| d.child(svg().path("icons/paperclip.svg").size(px(13.)).flex_shrink_0().text_color(c(META))))
         .when(flagged, |d| d.child(div().text_size(px(10.)).text_color(ca(WARN, 0.85)).child("◆")))
-        .child(div().size(px(7.)).flex_none().rounded_full().when(unread, |d| d.bg(c(ACCENT))))
         .child(div().min_w(px(58.)).whitespace_nowrap().text_right().text_size(px(12.5)).text_color(c(META)).child(date))
 }
 
