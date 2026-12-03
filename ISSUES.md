@@ -5,6 +5,18 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Open
 
+- **Medium** — GPUI app: lists are blank for a moment at launch and on every switch between
+  lists (Inbox ⇄ a group is worst going back to Inbox). Every list query (`threads_sql` in
+  `queries.rs`) aggregates the whole `messages` table before filtering and limiting, and
+  `folder`, `seen`, `flagged`, `important`, `category` and `att_count` sit after the inline
+  `body_text`/`body_html` columns, so SQLite walks each body's overflow pages to reach them:
+  a list read touches nearly every byte of the store. Measured on a 32k-message seeded store
+  (20 KB bodies, 660 MB): 60 ms → 240 ms warm, 0.7 s → 17 s from a cold cache (HDD). Inbox
+  runs two such scans (`inbox_overview` + `list_threads`), a group one. On top of that, only
+  one list is kept across navigation (`saved_list`, and only when leaving for a thread or
+  Settings), so going Inbox → group → Inbox starts from an empty `ListPage` each time, and
+  launch does two round trips (`init`, then `reload_page`) before the first query starts.
+
 - **Medium** — HTML mail, layout differences from browsers still seen in the render
   corpus (`crates/flint-html/examples/corpus.rs`, Chromium reference `dev/reference.mjs`).
   On the 3,039-message sample, 72 heights differ from Chromium's by more than 10% and 13 by
