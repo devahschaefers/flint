@@ -8,33 +8,6 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-pub fn op_kind_str(k: OpKind) -> &'static str {
-    match k {
-        OpKind::Action => "action",
-        OpKind::Send => "send",
-        OpKind::DraftPut => "draft_put",
-        OpKind::DraftDelete => "draft_delete",
-    }
-}
-
-fn parse_kind(s: &str) -> Option<OpKind> {
-    Some(match s {
-        "action" => OpKind::Action,
-        "send" => OpKind::Send,
-        "draft_put" => OpKind::DraftPut,
-        "draft_delete" => OpKind::DraftDelete,
-        _ => return None,
-    })
-}
-
-fn parse_op_state(s: &str) -> OpState {
-    match s {
-        "running" => OpState::Running,
-        "failed" => OpState::Failed,
-        _ => OpState::Pending,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpRow {
     pub id: i64,
@@ -90,7 +63,7 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
+                r.get::<_, OpState>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, Option<String>>(7)?,
@@ -101,7 +74,7 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
     Ok(rows
         .into_iter()
         .filter_map(|(id, account_id, kind, payload, state, attempts, next_attempt_at, last_error, created_at)| {
-            let Some(kind) = parse_kind(&kind) else {
+            let Some(kind) = OpKind::parse(&kind) else {
                 log::warn!("[db] op #{id} has unknown kind {kind:?}; ignored");
                 return None;
             };
@@ -110,7 +83,7 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
                 account_id,
                 kind,
                 payload: serde_json::from_str(&payload).unwrap_or(Value::Object(Default::default())),
-                state: parse_op_state(&state),
+                state,
                 attempts,
                 next_attempt_at,
                 last_error,
@@ -127,7 +100,7 @@ impl Db {
         self.write(|c| {
             c.execute(
                 "INSERT INTO ops (account_id, kind, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
-                params![account_id, op_kind_str(kind), json, run_at.unwrap_or(now), now],
+                params![account_id, kind, json, run_at.unwrap_or(now), now],
             )?;
             Ok(c.last_insert_rowid())
         })

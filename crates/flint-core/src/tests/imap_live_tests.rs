@@ -31,7 +31,7 @@ fn server() -> Option<(String, u16, u16)> {
 
 fn config(email: &str, (host, imap, smtp): &(String, u16, u16), saves_sent: bool) -> ImapConfig {
     ImapConfig {
-        provider: "imap".into(),
+        provider: Provider::Imap,
         email: email.into(),
         imap_host: host.clone(),
         imap_port: *imap,
@@ -161,7 +161,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let account = engine
         .add_imap_account(NewImapAccount { email: me.clone(), password: PASSWORD.into(), name: Some("Me".into()), config: Some(my_cfg.clone()) })
         .unwrap();
-    assert_eq!(account.provider, "imap");
+    assert_eq!(account.provider, Provider::Imap);
     assert_eq!(account.name, "Me");
     let id = account.id.clone();
     // The password is stored sealed, not in the config
@@ -177,11 +177,11 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let big = by_hdr(&ms, "<big@test>");
     assert_eq!(root.thread_key, reply.thread_key, "replies thread with their root");
     assert_ne!(root.thread_key, news.thread_key);
-    assert_eq!((root.folder, root.seen, root.category.as_str()), (Folder::Inbox, false, "people"));
+    assert_eq!((root.folder, root.seen, root.category), (Folder::Inbox, false, Category::People));
     assert_eq!(root.body_text.trim(), "Lunch on Friday?");
     assert_eq!(root.snippet, "Lunch on Friday?");
     assert_eq!(root.from, Mailbox { name: Some("Friend".into()), address: friend.clone() });
-    assert_eq!(news.category, "notifications");
+    assert_eq!(news.category, Category::Notifications);
     assert_eq!(news.body_text, "Digest\nFive things this week");
     assert!(news.body_html.as_deref().unwrap().contains("<h1>Digest</h1>"));
     assert_eq!(big.body_text.trim(), "Here are the slides, grüße.");

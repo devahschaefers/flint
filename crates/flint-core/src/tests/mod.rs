@@ -82,7 +82,7 @@ pub fn rec(gmail_id: &str) -> ParsedMessage {
         folder: Folder::Inbox,
         seen: false,
         flagged: false,
-        category: "people".into(),
+        category: Category::People,
         important: false,
         attachments: Some(vec![]),
     }

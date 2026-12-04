@@ -18,7 +18,7 @@ use crate::google::gmail::{labels_to_state, GResult, GmailApi, GmailClient, Gmai
 use crate::google::oauth::{self, RefreshTokenAuth};
 use crate::imap::{normalize_app_password, ImapClient, ImapConfig};
 use crate::notify::Notifier;
-use crate::types::{Attachment, SyncStatus, WireAccount};
+use crate::types::{Attachment, Provider, SyncStatus, WireAccount};
 use anyhow::{anyhow, Result};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use futures::{StreamExt, TryStreamExt};
@@ -179,7 +179,7 @@ impl SyncEngine {
         if let Some(api) = self.apis.lock().unwrap().get(account_id) {
             return Ok(api.clone());
         }
-        if self.db.account_provider(account_id)?.is_some_and(|p| p != "gmail") {
+        if self.db.account_provider(account_id)?.is_some_and(|p| p != Provider::Gmail) {
             return self.imap_api(account_id);
         }
         let (client_id, client_secret) = self.client_config()?;
@@ -261,13 +261,13 @@ impl SyncEngine {
             return Err(anyhow!("Enter an app-specific password."));
         }
         let cfg = req.config.unwrap_or_else(|| ImapConfig::icloud(&email).with_dev_override());
-        let label = if cfg.provider == "icloud" { "iCloud" } else { "The mail server" };
+        let label = if cfg.provider == Provider::Icloud { "iCloud" } else { "The mail server" };
         let host = cfg.imap_host.clone();
         let cfg = ImapClient::probe(cfg, &password).await.map_err(|e| login_error(label, &host, e))?;
         let name = req.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| default_name(&email));
         let account_id = match self.db.get_account_by_email(&email)? {
             Some(existing) => {
-                if self.db.account_provider(&existing.id)?.as_deref() == Some("gmail") {
+                if self.db.account_provider(&existing.id)? == Some(Provider::Gmail) {
                     return Err(anyhow!("{email} is already added as a Gmail account."));
                 }
                 existing.id
@@ -279,7 +279,7 @@ impl SyncEngine {
                 id
             }
         };
-        self.db.set_account_provider(&account_id, &cfg.provider)?;
+        self.db.set_account_provider(&account_id, cfg.provider)?;
         self.db.set_imap_config(&account_id, &serde_json::to_string(&cfg)?)?;
         self.db.save_refresh_token(&account_id, &password)?;
         self.apis.lock().unwrap().remove(&account_id);

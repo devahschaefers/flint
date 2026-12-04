@@ -18,7 +18,7 @@
 
 use crate::db::{BodyState, ParsedMessage};
 use crate::storage::html_to_text::best_plain_text;
-use crate::types::Mailbox;
+use crate::types::{Category, Mailbox};
 use mail_parser::{Message, MessageParser, MessagePart, PartKind};
 use sha2::{Digest, Sha256};
 
@@ -269,13 +269,13 @@ pub fn snippet_of(text: &str) -> String {
     out.chars().take(200).collect()
 }
 
-pub fn category(info: &HeaderInfo, has_calendar: bool) -> &'static str {
+pub fn category(info: &HeaderInfo, has_calendar: bool) -> Category {
     if has_calendar || info.calendar {
-        "invites"
+        Category::Invites
     } else if info.bulk {
-        "notifications"
+        Category::Notifications
     } else {
-        "people"
+        Category::People
     }
 }
 
@@ -318,10 +318,10 @@ pub fn to_parsed(info: &HeaderInfo, bodies: Option<Bodies>, env: &Envelope) -> P
         folder: state.folder,
         seen: state.seen,
         flagged: state.flagged,
-        category: category(info, cal).to_string(),
+        category: category(info, cal),
         // No priority classifier to read: mail from people (not lists, not
         // invites) is what the smart inbox's main list should show
-        important: category(info, cal) == "people",
+        important: category(info, cal) == Category::People,
         attachments: None,
     }
 }
@@ -369,7 +369,7 @@ Sch=F6ne Gr=FC=DFe aus   Berlin.\r\n";
         assert_eq!(p.date_ms, 1_700_000_000_000);
         assert_eq!(p.folder, Folder::Inbox);
         assert!(!p.seen);
-        assert_eq!(p.category, "people");
+        assert_eq!(p.category, Category::People);
         assert!(p.important);
     }
 
@@ -389,7 +389,7 @@ Content-Type: multipart/mixed; boundary=OUT\r\n\r\n\
         let p = parse_full(raw.as_bytes(), &env("k2"));
         assert_eq!(p.body_text.trim(), "The plain version of this newsletter.");
         assert_eq!(p.body_html.as_deref(), Some("<p><img src=\"cid:logo\">Hi</p>"));
-        assert_eq!(p.category, "notifications");
+        assert_eq!(p.category, Category::Notifications);
         assert!(!p.important);
     }
 
@@ -400,7 +400,7 @@ Content-Type: multipart/mixed; boundary=OUT\r\n\r\n\
 --B\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\
 --B--\r\n";
         let p = parse_full(raw.as_bytes(), &env("k3"));
-        assert_eq!(p.category, "invites");
+        assert_eq!(p.category, Category::Invites);
         assert_eq!(p.body_text, "Standup\nDaily at ten");
         assert_eq!(p.message_id_hdr, None);
     }

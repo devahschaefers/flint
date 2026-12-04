@@ -2,7 +2,7 @@
 //! Everything is computed in SQL over the messages table, grouped by
 //! `thread_key`. No body column is read, so nothing is decompressed for a list.
 
-use crate::db::{parse_folder, parse_state, Db};
+use crate::db::Db;
 use crate::storage::search::build_match_expression;
 use crate::types::*;
 use anyhow::Result;
@@ -66,8 +66,8 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
         latest_date_ms: r.get("latest_date")?,
         count: r.get("n")?,
         unread: r.get("unread")?,
-        flagged: r.get::<_, i64>("flagged")? == 1,
-        important: r.get::<_, i64>("important")? == 1,
+        flagged: r.get("flagged")?,
+        important: r.get("important")?,
         category: r.get("category")?,
         folders: FolderCounts {
             inbox: r.get("f_inbox")?,
@@ -82,13 +82,13 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
             from: Mailbox { name: r.get("from_name")?, address: r.get("from_addr")? },
             to: serde_json::from_str(&to_json).unwrap_or_default(),
             snippet: r.get("snippet")?,
-            folder: parse_folder(&r.get::<_, String>("latest_folder")?),
-            state: parse_state(&r.get::<_, String>("state")?),
+            folder: r.get("latest_folder")?,
+            state: r.get("state")?,
             send_after_ms: r.get("send_after")?,
             send_error: r.get("send_error")?,
         },
         counterpart: cp_addr.filter(|a| !a.is_empty()).map(|address| Mailbox { name: cp_name, address }),
-        has_attachments: r.get::<_, i64>("has_att")? == 1,
+        has_attachments: r.get("has_att")?,
     })
 }
 
@@ -127,8 +127,8 @@ fn view_filter(view: &ThreadListView, p: &mut Params) -> String {
         ThreadListView::Inbox { include_archived, category, important_only } => {
             p.set("includeArchived", *include_archived as i64);
             let mut parts = vec!["(agg.f_inbox > 0 OR (@includeArchived = 1 AND agg.f_archive > 0))".to_string()];
-            if let Some(cat) = category.as_deref().filter(|c| !c.is_empty()) {
-                p.set("category", cat.to_string());
+            if let Some(cat) = category {
+                p.set("category", cat.as_str().to_string());
                 parts.push("l.category = @category".into());
                 parts.push("agg.important = 0".into());
             }
@@ -178,13 +178,7 @@ fn thread_summaries(c: &Connection, refs: &[ThreadRef]) -> Result<Vec<WireThread
         .collect())
 }
 
-const OVERVIEW_ORDER: [&str; 3] = ["notifications", "people", "invites"];
 const CHIPS_PER_GROUP: usize = 6;
-
-/// JS indexOf semantics for the overview sort (unknown categories sort first, as -1)
-fn overview_rank(cat: &str) -> i64 {
-    OVERVIEW_ORDER.iter().position(|c| *c == cat).map_or(-1, |i| i as i64)
-}
 
 const CONTACTS_CAP: usize = 1000;
 
@@ -248,13 +242,13 @@ impl Db {
             g: InboxGroup,
             chip_index: HashMap<String, usize>,
         }
-        let mut order: Vec<String> = Vec::new();
-        let mut groups: HashMap<String, Group> = HashMap::new();
+        let mut order: Vec<Category> = Vec::new();
+        let mut groups: HashMap<Category, Group> = HashMap::new();
         for t in rows {
-            let g = groups.entry(t.category.clone()).or_insert_with(|| {
-                order.push(t.category.clone());
+            let g = groups.entry(t.category).or_insert_with(|| {
+                order.push(t.category);
                 Group {
-                    g: InboxGroup { category: t.category.clone(), count: 0, unread: 0, chips: Vec::new() },
+                    g: InboxGroup { category: t.category, count: 0, unread: 0, chips: Vec::new() },
                     chip_index: HashMap::new(),
                 }
             });
@@ -274,9 +268,8 @@ impl Db {
                 g.g.chips.push(InboxChip { mailbox, count: 1, unread: t.unread > 0 });
             }
         }
-        // Insertion order, then a stable sort by the fixed category order (Array.sort is stable)
         let mut ordered: Vec<InboxGroup> = order.into_iter().filter_map(|k| groups.remove(&k)).map(|g| g.g).collect();
-        ordered.sort_by_key(|g| overview_rank(&g.category));
+        ordered.sort_by_key(|g| g.category.overview_rank());
         Ok(InboxOverview { groups: ordered })
     }
 
@@ -438,7 +431,7 @@ impl Db {
     pub fn resolve_thread_action(&self, r: &ThreadRef, action: ThreadAction) -> Result<Vec<ResolvedAction>> {
         struct Row {
             gmail_id: String,
-            folder: String,
+            folder: Folder,
             seen: bool,
             flagged: bool,
         }
@@ -452,8 +445,8 @@ impl Db {
                     Ok(Row {
                         gmail_id: row.get(0)?,
                         folder: row.get(1)?,
-                        seen: row.get::<_, i64>(2)? == 1,
-                        flagged: row.get::<_, i64>(3)? == 1,
+                        seen: row.get(2)?,
+                        flagged: row.get(3)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -474,13 +467,13 @@ impl Db {
         };
         Ok(match action {
             ThreadAction::ToggleArchive => {
-                if rows.iter().any(|r| r.folder == "inbox") {
-                    non_empty(MailAction::Archive, None, ids(&|r| r.folder == "inbox"))
+                if rows.iter().any(|r| r.folder == Folder::Inbox) {
+                    non_empty(MailAction::Archive, None, ids(&|r| r.folder == Folder::Inbox))
                 } else {
-                    non_empty(MailAction::Unarchive, None, ids(&|r| r.folder == "archive"))
+                    non_empty(MailAction::Unarchive, None, ids(&|r| r.folder == Folder::Archive))
                 }
             }
-            ThreadAction::Archive => non_empty(MailAction::Archive, None, ids(&|r| r.folder == "inbox")),
+            ThreadAction::Archive => non_empty(MailAction::Archive, None, ids(&|r| r.folder == Folder::Inbox)),
             ThreadAction::ToggleFlagged => {
                 let any_flagged = rows.iter().any(|r| r.flagged);
                 non_empty(MailAction::Flagged, Some(!any_flagged), ids(&|_| true))
@@ -496,7 +489,7 @@ impl Db {
                     ThreadAction::Spam => MailAction::Spam,
                     _ => MailAction::Inbox,
                 };
-                non_empty(a, None, ids(&|r| r.folder != "sent" && r.folder != "drafts"))
+                non_empty(a, None, ids(&|r| !matches!(r.folder, Folder::Sent | Folder::Drafts)))
             }
         })
     }

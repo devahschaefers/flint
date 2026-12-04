@@ -81,7 +81,7 @@ impl FlintApp {
                 let f = FolderView::MENU.into_iter().find(|f| f.title().eq_ignore_ascii_case(arg)).unwrap_or(FolderView::Pins);
                 self.open_folder(f, window, cx);
             }
-            "group" => self.open_group(arg.to_string(), window, cx),
+            "group" => self.open_group(flint_core::Category::parse(arg).unwrap_or_default(), window, cx),
             "context" => {
                 if let Some(r) = first_thread(self, 0) {
                     let entries = vec![

@@ -5,7 +5,10 @@ use super::Db;
 use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, DEFAULT_CODEC};
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
-use crate::types::{Attachment, Folder, LocalMessageInput, Mailbox, MessageState, PrefetchCandidate, SenderReads, WireMessage};
+use crate::types::{
+    text_enum, Attachment, Category, Folder, LocalMessageInput, MailAction, Mailbox, MessageState, PrefetchCandidate,
+    SenderReads, WireMessage,
+};
 use anyhow::Result;
 use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -19,14 +22,10 @@ pub enum BodyState {
     Missing,
 }
 
-impl BodyState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BodyState::Full => "full",
-            BodyState::Missing => "missing",
-        }
-    }
-}
+text_enum!(BodyState, fallback = BodyState::Full, {
+    Full => "full",
+    Missing => "missing",
+});
 
 /// Column-shaped message record (what the sync engine writes; db.MsgRecord
 /// minus accountId, which `upsert_messages` takes separately)
@@ -51,7 +50,7 @@ pub struct ParsedMessage {
     pub folder: Folder,
     pub seen: bool,
     pub flagged: bool,
-    pub category: String,
+    pub category: Category,
     pub important: bool,
     /// Its attachment parts; None when this fetch didn't look (Gmail's
     /// metadata format), which leaves what is stored alone
@@ -208,8 +207,8 @@ fn upsert_one(c: &Connection, account_id: &str, r: &ParsedMessage, hdr: Option<&
             "@bodyText": body_text,
             "@bodyHtml": body_html,
             "@bodyCodec": DEFAULT_CODEC,
-            "@bodyState": r.body_state.as_str(),
-            "@folder": r.folder.as_str(),
+            "@bodyState": r.body_state,
+            "@folder": r.folder,
             "@seen": r.seen as i64,
             "@flagged": r.flagged as i64,
             "@category": r.category,
@@ -267,13 +266,13 @@ pub(crate) struct MessageRow {
     body_text: Option<StoredBody>,
     body_html: Option<StoredBody>,
     body_codec: String,
-    folder: String,
-    seen: i64,
-    flagged: i64,
-    answered: i64,
-    category: String,
-    important: i64,
-    state: String,
+    folder: Folder,
+    seen: bool,
+    flagged: bool,
+    answered: bool,
+    category: Category,
+    important: bool,
+    state: MessageState,
     send_after: Option<i64>,
     send_error: Option<String>,
     att_count: Option<i64>,
@@ -314,20 +313,6 @@ pub(crate) fn message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow>
     })
 }
 
-pub(crate) fn parse_folder(s: &str) -> Folder {
-    Folder::parse(s).unwrap_or_else(|| {
-        log::warn!("[db] unknown folder {s:?}; treating as archive");
-        Folder::Archive
-    })
-}
-
-pub(crate) fn parse_state(s: &str) -> MessageState {
-    MessageState::parse(s).unwrap_or_else(|| {
-        log::warn!("[db] unknown message state {s:?}; treating as synced");
-        MessageState::Synced
-    })
-}
-
 fn decode_or_log(stored: Option<&StoredBody>, codec: &str) -> Option<String> {
     decode_body(stored, codec).unwrap_or_else(|e| {
         log::warn!("[db] body decode failed: {e}");
@@ -363,13 +348,13 @@ impl MessageRow {
             subject: self.subject,
             date_ms: self.date,
             snippet: self.snippet,
-            folder: parse_folder(&self.folder),
-            seen: self.seen == 1,
-            flagged: self.flagged == 1,
-            answered: self.answered == 1,
+            folder: self.folder,
+            seen: self.seen,
+            flagged: self.flagged,
+            answered: self.answered,
             category: self.category,
-            important: self.important == 1,
-            state: parse_state(&self.state),
+            important: self.important,
+            state: self.state,
             send_after_ms: self.send_after,
             send_error: self.send_error,
             attachments: Vec::new(),
@@ -391,7 +376,7 @@ impl MessageRow {
             to: from_json(&self.to_json, "to"),
             cc: from_json(&self.cc_json, "cc"),
             subject: self.subject,
-            state: parse_state(&self.state),
+            state: self.state,
             send_after: self.send_after,
         }
     }
@@ -420,12 +405,12 @@ fn into_wire_with_attachments(c: &Connection, rows: Vec<MessageRow>) -> Result<V
 
 /// A row's HTML body, decoded, when it has one stored
 pub(crate) fn decode_html_of(c: &Connection, id: i64) -> Result<Option<String>> {
-    let row: Option<(Option<StoredBody>, String, String)> = c
+    let row: Option<(Option<StoredBody>, String, BodyState)> = c
         .prepare_cached("SELECT body_html, body_codec, body_state FROM messages WHERE id = ?")?
         .query_row([id], |r| Ok((StoredBody::from_ref(r.get_ref(0)?), r.get(1)?, r.get(2)?)))
         .optional()?;
     match row {
-        Some((html, codec, state)) if state == "full" => decode_body(html.as_ref(), &codec),
+        Some((html, codec, BodyState::Full)) => decode_body(html.as_ref(), &codec),
         _ => Ok(None),
     }
 }
@@ -478,7 +463,7 @@ impl Db {
         }
         self.write_tx(|tx| {
             for r in records {
-                let before: Option<(i64, String)> = tx
+                let before: Option<(i64, BodyState)> = tx
                     .prepare_cached("SELECT id, body_state FROM messages WHERE account_id = ? AND gmail_id = ?")?
                     .query_row(params![account_id, r.gmail_id], |row| Ok((row.get(0)?, row.get(1)?)))
                     .optional()?;
@@ -492,7 +477,7 @@ impl Db {
                 if let Some(list) = &r.attachments {
                     super::attachments::write_attachments(tx, id, list)?;
                 }
-                let filled = before.as_ref().is_some_and(|(_, s)| s == "missing") && r.body_state == BodyState::Full;
+                let filled = before.is_some_and(|(_, s)| s == BodyState::Missing) && r.body_state == BodyState::Full;
                 if before.is_none() || filled {
                     index_row(tx, id)?;
                 }
@@ -622,12 +607,12 @@ impl Db {
                         account_id: r.get(0)?,
                         thread_key: r.get(1)?,
                         date_ms: r.get(2)?,
-                        seen: r.get::<_, i64>(3)? != 0,
-                        flagged: r.get::<_, i64>(4)? != 0,
-                        important: r.get::<_, i64>(5)? != 0,
+                        seen: r.get(3)?,
+                        flagged: r.get(4)?,
+                        important: r.get(5)?,
                         category: r.get(6)?,
                         from_addr: r.get(7)?,
-                        own_thread: r.get::<_, i64>(8)? != 0,
+                        own_thread: r.get(8)?,
                         html: String::new(),
                     },
                     stored,
@@ -703,7 +688,7 @@ impl Db {
             c.prepare_cached(
                 "UPDATE messages SET folder = ?, seen = ?, flagged = ?, important = ? WHERE account_id = ? AND gmail_id = ?",
             )?
-            .execute(params![s.folder.as_str(), s.seen as i64, s.flagged as i64, s.important as i64, account_id, gmail_id])?;
+            .execute(params![s.folder, s.seen, s.flagged, s.important, account_id, gmail_id])?;
             Ok(())
         })
     }
@@ -739,10 +724,10 @@ impl Db {
                     Ok((
                         r.get::<_, String>(0)?,
                         LabelState {
-                            folder: parse_folder(&r.get::<_, String>(1)?),
-                            seen: r.get::<_, i64>(2)? == 1,
-                            flagged: r.get::<_, i64>(3)? == 1,
-                            important: r.get::<_, i64>(4)? == 1,
+                            folder: r.get(1)?,
+                            seen: r.get(2)?,
+                            flagged: r.get(3)?,
+                            important: r.get(4)?,
                         },
                     ))
                 })?
@@ -822,19 +807,22 @@ impl Db {
     }
 
     /// Optimistic local mirror of a Gmail label action (remote writeback follows)
-    pub fn apply_local_action(&self, account_id: &str, gmail_ids: &[String], action: &str, value: Option<bool>) -> Result<()> {
+    pub fn apply_local_action(&self, account_id: &str, gmail_ids: &[String], action: MailAction, value: Option<bool>) -> Result<()> {
         let sql = match action {
-            "seen" => "UPDATE messages SET seen = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
-            "flagged" => "UPDATE messages SET flagged = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
-            "archive" => "UPDATE messages SET folder = 'archive' WHERE account_id = ?1 AND gmail_id = ?2 AND folder = 'inbox'",
-            "unarchive" => "UPDATE messages SET folder = 'inbox' WHERE account_id = ?1 AND gmail_id = ?2 AND folder = 'archive'",
-            "trash" => "UPDATE messages SET folder = 'trash' WHERE account_id = ?1 AND gmail_id = ?2",
-            "spam" => "UPDATE messages SET folder = 'spam' WHERE account_id = ?1 AND gmail_id = ?2",
-            "inbox" => "UPDATE messages SET folder = 'inbox' WHERE account_id = ?1 AND gmail_id = ?2",
-            _ => return Ok(()),
+            MailAction::Seen => "UPDATE messages SET seen = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
+            MailAction::Flagged => "UPDATE messages SET flagged = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
+            MailAction::Archive => {
+                "UPDATE messages SET folder = 'archive' WHERE account_id = ?1 AND gmail_id = ?2 AND folder = 'inbox'"
+            }
+            MailAction::Unarchive => {
+                "UPDATE messages SET folder = 'inbox' WHERE account_id = ?1 AND gmail_id = ?2 AND folder = 'archive'"
+            }
+            MailAction::Trash => "UPDATE messages SET folder = 'trash' WHERE account_id = ?1 AND gmail_id = ?2",
+            MailAction::Spam => "UPDATE messages SET folder = 'spam' WHERE account_id = ?1 AND gmail_id = ?2",
+            MailAction::Inbox => "UPDATE messages SET folder = 'inbox' WHERE account_id = ?1 AND gmail_id = ?2",
         };
-        let wants_value = sql.contains("?3");
-        let v = value.unwrap_or(false) as i64;
+        let wants_value = matches!(action, MailAction::Seen | MailAction::Flagged);
+        let v = value.unwrap_or(false);
         self.write_tx(|tx| {
             let mut stmt = tx.prepare(sql)?;
             for g in gmail_ids {
@@ -927,9 +915,9 @@ impl Db {
                     "@bodyText": encode_body(Some(&input.text)),
                     "@bodyHtml": encode_body(input.html.as_deref()),
                     "@bodyCodec": DEFAULT_CODEC,
-                    "@folder": folder.as_str(),
-                    "@category": input.category.as_deref().unwrap_or("people"),
-                    "@state": state.as_str(),
+                    "@folder": folder,
+                    "@category": input.category.unwrap_or_default(),
+                    "@state": state,
                     "@sendAfter": send_after,
                 },
                 |r| r.get(0),
@@ -1003,7 +991,7 @@ impl Db {
         self.write(|c| {
             c.execute(
                 "UPDATE messages SET answered = ? WHERE account_id = ? AND message_id_hdr = ?",
-                params![answered as i64, account_id, parent_hdr],
+                params![answered, account_id, parent_hdr],
             )?;
             Ok(())
         })

@@ -1,6 +1,7 @@
 //! Server settings of an IMAP account. Generic host/port/security so other
 //! providers can be added; iCloud is the one preset for now.
 
+use crate::types::Provider;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,8 +17,8 @@ pub enum Security {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImapConfig {
-    /// 'icloud' or 'imap'
-    pub provider: String,
+    /// `Icloud` or `Imap`
+    pub provider: Provider,
     pub email: String,
     pub imap_host: String,
     pub imap_port: u16,
@@ -43,7 +44,7 @@ impl ImapConfig {
     pub fn icloud(email: &str) -> ImapConfig {
         let email = email.trim().to_lowercase();
         ImapConfig {
-            provider: "icloud".into(),
+            provider: Provider::Icloud,
             imap_host: "imap.mail.me.com".into(),
             imap_port: 993,
             imap_security: Security::Tls,
@@ -61,7 +62,7 @@ impl ImapConfig {
     /// iCloud Mail address … if that doesn't work, try the full address".
     pub fn login_candidates(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.provider == "icloud" {
+        if self.provider == Provider::Icloud {
             if let Some((local, domain)) = self.email.split_once('@') {
                 if ICLOUD_DOMAINS.contains(&domain) {
                     out.push(local.to_string());
@@ -87,7 +88,7 @@ impl ImapConfig {
         if let [host, imap, smtp] = parts[..] {
             if let (Ok(imap), Ok(smtp)) = (imap.parse(), smtp.parse()) {
                 log::warn!("[imap] FLINT_IMAP_OVERRIDE: using {host}:{imap}/{smtp} without TLS");
-                self.provider = "imap".into();
+                self.provider = Provider::Imap;
                 self.imap_host = host.into();
                 self.smtp_host = host.into();
                 self.imap_port = imap;

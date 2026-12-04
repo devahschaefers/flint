@@ -8,6 +8,70 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// A closed set of values stored as TEXT: `as_str`/`parse` give the stored
+/// spelling, and `ToSql`/`FromSql` read and write it. With a `fallback`, a
+/// value this build does not know reads as that (logged), as the old string
+/// parsers did; without one it is a read error.
+macro_rules! text_enum {
+    ($ty:ident, fallback = $fallback:expr, { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $crate::types::text_enum!(@common $ty, { $($variant => $text),+ });
+
+        impl rusqlite::types::FromSql for $ty {
+            fn column_result(v: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+                let s = v.as_str()?;
+                Ok($ty::parse(s).unwrap_or_else(|| {
+                    let fallback: $ty = $fallback;
+                    log::warn!("[db] unknown {} {s:?}; treating as {fallback}", stringify!($ty));
+                    fallback
+                }))
+            }
+        }
+    };
+    ($ty:ident, { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $crate::types::text_enum!(@common $ty, { $($variant => $text),+ });
+
+        impl rusqlite::types::FromSql for $ty {
+            fn column_result(v: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+                let s = v.as_str()?;
+                $ty::parse(s).ok_or_else(|| {
+                    rusqlite::types::FromSqlError::Other(format!("unknown {} {s:?}", stringify!($ty)).into())
+                })
+            }
+        }
+    };
+    (@common $ty:ident, { $($variant:ident => $text:literal),+ }) => {
+        impl $ty {
+            pub const ALL: &'static [$ty] = &[$($ty::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($ty::$variant => $text),+
+                }
+            }
+
+            pub fn parse(s: &str) -> Option<$ty> {
+                match s {
+                    $($text => Some($ty::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl rusqlite::types::ToSql for $ty {
+            fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+                Ok(rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(self.as_str().as_bytes())))
+            }
+        }
+    };
+}
+pub(crate) use text_enum;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Folder {
@@ -19,30 +83,14 @@ pub enum Folder {
     Spam,
 }
 
-impl Folder {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Folder::Inbox => "inbox",
-            Folder::Archive => "archive",
-            Folder::Sent => "sent",
-            Folder::Drafts => "drafts",
-            Folder::Trash => "trash",
-            Folder::Spam => "spam",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Folder> {
-        Some(match s {
-            "inbox" => Folder::Inbox,
-            "archive" => Folder::Archive,
-            "sent" => Folder::Sent,
-            "drafts" => Folder::Drafts,
-            "trash" => Folder::Trash,
-            "spam" => Folder::Spam,
-            _ => return None,
-        })
-    }
-}
+text_enum!(Folder, fallback = Folder::Archive, {
+    Inbox => "inbox",
+    Archive => "archive",
+    Sent => "sent",
+    Drafts => "drafts",
+    Trash => "trash",
+    Spam => "spam",
+});
 
 /// Label-level actions the outbox writes back to Gmail
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,19 +105,15 @@ pub enum MailAction {
     Inbox,
 }
 
-impl MailAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MailAction::Seen => "seen",
-            MailAction::Flagged => "flagged",
-            MailAction::Archive => "archive",
-            MailAction::Unarchive => "unarchive",
-            MailAction::Trash => "trash",
-            MailAction::Spam => "spam",
-            MailAction::Inbox => "inbox",
-        }
-    }
-}
+text_enum!(MailAction, {
+    Seen => "seen",
+    Flagged => "flagged",
+    Archive => "archive",
+    Unarchive => "unarchive",
+    Trash => "trash",
+    Spam => "spam",
+    Inbox => "inbox",
+});
 
 /// Lifecycle of a message row
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,30 +127,14 @@ pub enum MessageState {
     Failed,
 }
 
-impl MessageState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MessageState::Synced => "synced",
-            MessageState::Draft => "draft",
-            MessageState::Queued => "queued",
-            MessageState::Sending => "sending",
-            MessageState::Sent => "sent",
-            MessageState::Failed => "failed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<MessageState> {
-        Some(match s {
-            "synced" => MessageState::Synced,
-            "draft" => MessageState::Draft,
-            "queued" => MessageState::Queued,
-            "sending" => MessageState::Sending,
-            "sent" => MessageState::Sent,
-            "failed" => MessageState::Failed,
-            _ => return None,
-        })
-    }
-}
+text_enum!(MessageState, fallback = MessageState::Synced, {
+    Synced => "synced",
+    Draft => "draft",
+    Queued => "queued",
+    Sending => "sending",
+    Sent => "sent",
+    Failed => "failed",
+});
 
 /// Outbox operation kinds (stored as text in `ops.kind`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,6 +144,78 @@ pub enum OpKind {
     Send,
     DraftPut,
     DraftDelete,
+}
+
+text_enum!(OpKind, {
+    Action => "action",
+    Send => "send",
+    DraftPut => "draft_put",
+    DraftDelete => "draft_delete",
+});
+
+/// The smart inbox's buckets (`messages.category`). Gmail's tabs and IMAP
+/// list headers sort mail into these; anything else is mail from people.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Category {
+    #[default]
+    People,
+    Notifications,
+    Invites,
+}
+
+text_enum!(Category, fallback = Category::People, {
+    People => "people",
+    Notifications => "notifications",
+    Invites => "invites",
+});
+
+impl Category {
+    /// Its name in the UI
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::People => "People",
+            Category::Notifications => "Notifications",
+            Category::Invites => "Invites",
+        }
+    }
+
+    /// Where its bundle sits on the smart inbox, first to last
+    pub fn overview_rank(self) -> u8 {
+        match self {
+            Category::Notifications => 0,
+            Category::People => 1,
+            Category::Invites => 2,
+        }
+    }
+}
+
+/// Which kind of server an account syncs with (`accounts.provider`, and
+/// `provider` in an IMAP account's config JSON)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Gmail,
+    Icloud,
+    /// Any other IMAP/SMTP server
+    Imap,
+}
+
+text_enum!(Provider, fallback = Provider::Gmail, {
+    Gmail => "gmail",
+    Icloud => "icloud",
+    Imap => "imap",
+});
+
+impl Provider {
+    /// Its name in the UI
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Gmail => "Gmail",
+            Provider::Icloud => "iCloud",
+            Provider::Imap => "IMAP",
+        }
+    }
 }
 
 /// RFC 5322 name-addr. Serialized exactly like JSON.stringify of the TS
@@ -150,8 +250,7 @@ pub struct WireAccount {
     pub name: String,
     pub color: String,
     pub backfill_done: bool,
-    /// 'gmail', 'icloud', or 'imap'
-    pub provider: String,
+    pub provider: Provider,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,7 +276,7 @@ pub struct WireMessage {
     pub seen: bool,
     pub flagged: bool,
     pub answered: bool,
-    pub category: String,
+    pub category: Category,
     pub important: bool,
     pub state: MessageState,
     pub send_after_ms: Option<i64>,
@@ -274,7 +373,7 @@ pub enum ThreadListView {
     Inbox {
         include_archived: bool,
         /// Smart-inbox group: latest message has this category and nothing is important
-        category: Option<String>,
+        category: Option<Category>,
         /// Only threads with an important message (the smart inbox's main list)
         important_only: bool,
     },
@@ -334,7 +433,7 @@ pub struct WireThread {
     pub unread: i64,
     pub flagged: bool,
     pub important: bool,
-    pub category: String,
+    pub category: Category,
     pub folders: FolderCounts,
     pub latest: ThreadLatest,
     /// Newest sender who is not one of the user's own addresses
@@ -365,7 +464,7 @@ pub struct InboxChip {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxGroup {
-    pub category: String,
+    pub category: Category,
     pub count: i64,
     pub unread: i64,
     pub chips: Vec<InboxChip>,
@@ -437,7 +536,7 @@ pub struct LocalMessageInput {
     pub references: Vec<String>,
     /// Gmail conversation to append to (replies)
     pub thread_id: Option<String>,
-    pub category: Option<String>,
+    pub category: Option<Category>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +546,12 @@ pub enum OpState {
     Running,
     Failed,
 }
+
+text_enum!(OpState, fallback = OpState::Pending, {
+    Pending => "pending",
+    Running => "running",
+    Failed => "failed",
+});
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireOp {
@@ -483,7 +588,7 @@ pub struct PrefetchCandidate {
     pub seen: bool,
     pub flagged: bool,
     pub important: bool,
-    pub category: String,
+    pub category: Category,
     /// Lowercased
     pub from_addr: String,
     /// The reader wrote a message in this conversation

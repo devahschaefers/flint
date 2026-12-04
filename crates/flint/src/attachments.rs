@@ -399,7 +399,7 @@ mod tests {
             seen: true,
             flagged: false,
             answered: false,
-            category: "people".into(),
+            category: flint_core::Category::People,
             important: false,
             state: flint_core::MessageState::Synced,
             send_after_ms: None,

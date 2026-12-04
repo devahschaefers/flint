@@ -30,7 +30,7 @@ pub struct Delta {
 pub fn labels_by_key(copies: &[ImapCopyRole]) -> HashMap<String, Vec<String>> {
     let mut grouped: HashMap<&str, Vec<(Role, u8)>> = HashMap::new();
     for c in copies {
-        grouped.entry(c.key.as_str()).or_default().push((Role::parse(&c.role), c.flags));
+        grouped.entry(c.key.as_str()).or_default().push((c.role, c.flags));
     }
     grouped.into_iter().map(|(k, v)| (k.to_string(), labels_for(&v))).collect()
 }
@@ -75,7 +75,7 @@ mod tests {
     use crate::types::Folder;
 
     fn copy(key: &str, role: &str, flags: u8, announced: bool) -> ImapCopyRole {
-        ImapCopyRole { key: key.into(), role: role.into(), flags, announced }
+        ImapCopyRole { key: key.into(), role: Role::parse(role).unwrap(), flags, announced }
     }
 
     fn st(folder: Folder, seen: bool, flagged: bool) -> LabelState {
