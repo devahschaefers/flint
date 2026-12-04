@@ -34,11 +34,11 @@ fn make_message_id() -> String {
     format!("<{}@flint.local>", uuid::Uuid::new_v4())
 }
 
-fn backoff(attempts: i64) -> i64 {
+fn backoff(attempts: u32) -> i64 {
     if attempts >= 16 {
         return MAX_BACKOFF_MS;
     }
-    (BASE_BACKOFF_MS * 2i64.pow(attempts.max(0) as u32)).min(MAX_BACKOFF_MS)
+    (BASE_BACKOFF_MS * 2i64.pow(attempts)).min(MAX_BACKOFF_MS)
 }
 
 /// Worth retrying later (network, rate limit, server trouble)?

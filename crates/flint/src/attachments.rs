@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 pub struct AttKey {
     pub account_id: String,
     pub gmail_id: String,
-    pub idx: i64,
+    pub idx: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

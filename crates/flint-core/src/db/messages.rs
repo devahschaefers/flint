@@ -836,8 +836,8 @@ impl Db {
         })
     }
 
-    pub fn count_messages(&self, account_id: &str) -> Result<i64> {
-        self.read(|c| count(c, "SELECT COUNT(*) FROM messages WHERE account_id = ?", [account_id]))
+    pub fn count_messages(&self, account_id: &str) -> Result<u32> {
+        self.read(|c| Ok(c.prepare_cached("SELECT COUNT(*) FROM messages WHERE account_id = ?")?.query_row([account_id], |r| r.get(0))?))
     }
 
     // ---------- locally-authored messages ----------

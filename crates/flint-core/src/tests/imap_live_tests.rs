@@ -208,7 +208,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     );
     let gid = files_msg.gmail_id.clone().unwrap();
     let report = &files_msg.attachments[1];
-    assert!((report.size - pdf.len() as i64).abs() < 64, "size estimate {} for {} bytes", report.size, pdf.len());
+    assert!(report.size.abs_diff(pdf.len() as u64) < 64, "size estimate {} for {} bytes", report.size, pdf.len());
     let path = engine.download_attachment(&id, &gid, report).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), pdf, "the PDF comes back byte for byte");
     assert_eq!(path.file_name().unwrap(), "report.pdf");

@@ -767,7 +767,8 @@ pub fn extract_attachments(part: Option<&MessagePart>) -> Vec<Attachment> {
         let fetch_id = body.and_then(|b| b.attachment_id.clone()).filter(|a| !a.is_empty());
         let size = body
             .and_then(|b| b.size)
-            .or_else(|| body.and_then(|b| b.data.as_deref()).map(|d| decode_part_bytes(d).len() as i64))
+            .map(|n| n.max(0) as u64)
+            .or_else(|| body.and_then(|b| b.data.as_deref()).map(|d| decode_part_bytes(d).len() as u64))
             .unwrap_or(0);
         // An empty, nameless leaf is structure, not a file
         if filename.is_empty() && fetch_id.is_none() && size == 0 && mime != "message/rfc822" {
@@ -777,7 +778,7 @@ pub fn extract_attachments(part: Option<&MessagePart>) -> Vec<Attachment> {
             .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
             .filter(|c| !c.is_empty());
         out.push(Attachment {
-            idx: out.len() as i64,
+            idx: out.len() as u32,
             part_id: p.part_id.clone().unwrap_or_default(),
             filename,
             inline: guess_inline(content_id.as_deref(), disposition.as_deref(), in_related),
@@ -1114,7 +1115,7 @@ mod tests {
         let p = parse_gmail_message(&message(newsletter_with_files()), BodyState::Full);
         assert_eq!(p.body_text, "Plain version of the newsletter.", "a named text part is a file, not the body");
         let atts = p.attachments.expect("full fetches record attachments");
-        let summary: Vec<(&str, &str, &str, i64, bool)> =
+        let summary: Vec<(&str, &str, &str, u64, bool)> =
             atts.iter().map(|a| (a.part_id.as_str(), a.filename.as_str(), a.mime_type.as_str(), a.size, a.inline)).collect();
         assert_eq!(
             summary,

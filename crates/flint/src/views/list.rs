@@ -126,7 +126,7 @@ impl FlintApp {
     }
 
     fn render_inbox(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let unread: i64 = self
+        let unread: u32 = self
             .unread
             .iter()
             .filter(|u| self.active_account.as_ref().is_none_or(|a| a == &u.account_id))
@@ -475,9 +475,10 @@ impl FlintApp {
         };
         let unread = t.unread > 0;
         let f = t.folders;
-        let archived = f.inbox == 0 && f.archive > 0;
-        let trash_or_spam = f.trash > 0 || f.spam > 0;
-        let movable = t.count > f.sent + f.drafts;
+        let archived = !f.contains(Folder::Inbox) && f.contains(Folder::Archive);
+        let trash_or_spam = f.any(&[Folder::Trash, Folder::Spam]);
+        // Has a message besides sent mail and drafts, for Trash and Spam to move
+        let movable = f.any(&[Folder::Inbox, Folder::Archive, Folder::Trash, Folder::Spam]);
         let subject = Some(normalize_subject(&t.subject)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
         let flagged = t.flagged;
 
@@ -485,7 +486,7 @@ impl FlintApp {
             Some(("Restore", ThreadAction::Inbox, false))
         } else if archived {
             Some(("To inbox", ThreadAction::ToggleArchive, false))
-        } else if f.inbox > 0 {
+        } else if f.contains(Folder::Inbox) {
             Some(("Done", ThreadAction::Archive, true))
         } else {
             None
@@ -746,7 +747,7 @@ fn thread_menu(r: ThreadRef, archived: bool, trash_or_spam: bool, movable: bool,
 /// Still in the inbox (not trash or spam), so "Done" applies, as on its row
 pub fn can_mark_done(t: &WireThread) -> bool {
     let f = t.folders;
-    f.inbox > 0 && f.trash == 0 && f.spam == 0
+    f.contains(Folder::Inbox) && !f.any(&[Folder::Trash, Folder::Spam])
 }
 
 pub fn empty_notice(text: impl Into<SharedString>) -> Div {

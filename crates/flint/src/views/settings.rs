@@ -449,8 +449,8 @@ impl FlintApp {
     }
 }
 
-fn group_thousands(n: i64) -> String {
-    let s = n.abs().to_string();
+fn group_thousands(n: u32) -> String {
+    let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
@@ -458,11 +458,7 @@ fn group_thousands(n: i64) -> String {
         }
         out.push(ch);
     }
-    if n < 0 {
-        format!("-{out}")
-    } else {
-        out
-    }
+    out
 }
 
 #[cfg(test)]

@@ -75,12 +75,12 @@ pub(crate) use text_enum;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Folder {
-    Inbox,
-    Archive,
-    Sent,
-    Drafts,
-    Trash,
-    Spam,
+    Inbox = 0,
+    Archive = 1,
+    Sent = 2,
+    Drafts = 3,
+    Trash = 4,
+    Spam = 5,
 }
 
 text_enum!(Folder, fallback = Folder::Archive, {
@@ -303,7 +303,7 @@ impl WireMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attachment {
     /// Position among the message's attachments, in structure order
-    pub idx: i64,
+    pub idx: u32,
     /// Gmail's `partId` ("1", "0.2", or "" for a whole-message part), or the
     /// IMAP body section ("2", "1.2")
     pub part_id: String,
@@ -312,7 +312,7 @@ pub struct Attachment {
     /// Lowercased, e.g. "application/pdf"
     pub mime_type: String,
     /// Bytes once decoded (for IMAP, estimated from the encoded size)
-    pub size: i64,
+    pub size: u64,
     /// Content-ID, without angle brackets
     pub content_id: Option<String>,
     /// Content-Disposition type as sent: "inline", "attachment", or none
@@ -399,26 +399,58 @@ pub struct ThreadQuery {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FolderCounts {
-    pub inbox: i64,
-    pub archive: i64,
-    pub sent: i64,
-    pub drafts: i64,
-    pub trash: i64,
-    pub spam: i64,
+/// The folders a conversation has messages in (one bit per [`Folder`])
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FolderSet(u8);
+
+impl FolderSet {
+    pub const EMPTY: FolderSet = FolderSet(0);
+
+    const fn bit(f: Folder) -> u8 {
+        1 << f as u8
+    }
+
+    pub const fn with(self, f: Folder) -> FolderSet {
+        FolderSet(self.0 | Self::bit(f))
+    }
+
+    pub fn insert(&mut self, f: Folder) {
+        *self = self.with(f);
+    }
+
+    pub const fn contains(self, f: Folder) -> bool {
+        self.0 & Self::bit(f) != 0
+    }
+
+    /// Has a message in any of `folders`
+    pub fn any(self, folders: &[Folder]) -> bool {
+        folders.iter().any(|f| self.contains(*f))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Folder> {
+        Folder::ALL.iter().copied().filter(move |f| self.contains(*f))
+    }
 }
 
+impl FromIterator<Folder> for FolderSet {
+    fn from_iter<I: IntoIterator<Item = Folder>>(iter: I) -> Self {
+        iter.into_iter().fold(FolderSet::EMPTY, FolderSet::with)
+    }
+}
+
+impl fmt::Debug for FolderSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+/// The newest message's fields a list row shows
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadLatest {
-    pub message_id_hdr: Option<String>,
     pub from: Mailbox,
     pub to: Vec<Mailbox>,
-    pub snippet: String,
     pub folder: Folder,
     pub state: MessageState,
-    pub send_after_ms: Option<i64>,
-    pub send_error: Option<String>,
 }
 
 /// What a list row needs, computed in SQL over the thread's messages
@@ -429,12 +461,13 @@ pub struct WireThread {
     /// Subject of the newest message (reply prefixes not stripped)
     pub subject: String,
     pub latest_date_ms: i64,
-    pub count: i64,
-    pub unread: i64,
+    /// Messages in it
+    pub count: u32,
+    /// Of them unread
+    pub unread: u32,
     pub flagged: bool,
-    pub important: bool,
     pub category: Category,
-    pub folders: FolderCounts,
+    pub folders: FolderSet,
     pub latest: ThreadLatest,
     /// Newest sender who is not one of the user's own addresses
     pub counterpart: Option<Mailbox>,
@@ -458,15 +491,17 @@ pub struct ThreadPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxChip {
     pub mailbox: Mailbox,
-    pub count: i64,
+    pub count: u32,
     pub unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxGroup {
     pub category: Category,
-    pub count: i64,
-    pub unread: i64,
+    /// Conversations in it
+    pub count: u32,
+    /// Of them with unread mail
+    pub unread: u32,
     pub chips: Vec<InboxChip>,
 }
 
@@ -513,7 +548,7 @@ pub struct WireContact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadCount {
     pub account_id: String,
-    pub inbox_unread: i64,
+    pub inbox_unread: u32,
 }
 
 // ---------- writes ----------
@@ -559,7 +594,7 @@ pub struct WireOp {
     pub account_id: String,
     pub kind: OpKind,
     pub state: OpState,
-    pub attempts: i64,
+    pub attempts: u32,
     pub last_error: Option<String>,
     pub next_attempt_at: i64,
     pub created_at: i64,
@@ -572,7 +607,7 @@ pub struct WireOp {
 pub struct SyncStatus {
     pub account_id: String,
     pub email: String,
-    pub message_count: i64,
+    pub message_count: u32,
     pub backfill_done: bool,
 }
 

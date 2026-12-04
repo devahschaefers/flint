@@ -289,10 +289,10 @@ pub fn error_text(e: &anyhow::Error) -> String {
 }
 
 /// "12 KB", "3.4 MB": decimal units, as Finder shows sizes
-pub fn format_size(bytes: i64) -> String {
-    let b = bytes.max(0) as f64;
+pub fn format_size(bytes: u64) -> String {
+    let b = bytes as f64;
     if b < 1000.0 {
-        format!("{} bytes", bytes.max(0))
+        format!("{bytes} bytes")
     } else if b < 1_000_000.0 {
         format!("{} KB", (b / 1000.0).round().max(1.0))
     } else if b < 1_000_000_000.0 {
