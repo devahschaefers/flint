@@ -71,6 +71,75 @@ CREATE TABLE IF NOT EXISTS messages (
   subject TEXT NOT NULL DEFAULT '',
   date INTEGER NOT NULL,
   snippet TEXT NOT NULL DEFAULT '',
+  folder TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0,
+  flagged INTEGER NOT NULL DEFAULT 0,
+  answered INTEGER NOT NULL DEFAULT 0,
+  category TEXT NOT NULL DEFAULT 'people',
+  important INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'synced',
+  send_after INTEGER,
+  send_error TEXT,
+  body_state TEXT NOT NULL DEFAULT 'full',
+  att_count INTEGER,
+  thread_key TEXT GENERATED ALWAYS AS (COALESCE(thread_id, message_id_hdr)) VIRTUAL,
+  UNIQUE(account_id, gmail_id),
+  UNIQUE(account_id, message_id_hdr)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id);
+CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC)
+  WHERE body_state = 'missing';
+CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
+  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
+-- Bodies live apart from the metadata rows, so a list (which scans
+-- messages) never reads them: a body is touched only when it is shown,
+-- indexed or compacted. One row per message, written with it.
+CREATE TABLE IF NOT EXISTS bodies (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  body_text TEXT NOT NULL DEFAULT '',
+  body_html TEXT,
+  body_codec TEXT NOT NULL DEFAULT 'none'
+);
+CREATE INDEX IF NOT EXISTS idx_bodies_codec ON bodies(body_codec);
+CREATE TABLE IF NOT EXISTS attachments (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  part_id TEXT NOT NULL,
+  filename TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  content_id TEXT,
+  disposition TEXT,
+  inline INTEGER NOT NULL DEFAULT 0,
+  fetch_id TEXT,
+  encoding TEXT,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
+";
+
+/// `messages` as v5 had it, bodies inline: what the v2 step rebuilds a v1
+/// store into, so the steps after it (written against this shape) apply
+const MESSAGES_V5_DDL: &str = "
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  gmail_id TEXT,
+  gmail_draft_id TEXT,
+  thread_id TEXT,
+  message_id_hdr TEXT,
+  in_reply_to TEXT,
+  refs TEXT NOT NULL DEFAULT '[]',
+  from_name TEXT,
+  from_addr TEXT NOT NULL DEFAULT '',
+  to_json TEXT NOT NULL DEFAULT '[]',
+  cc_json TEXT NOT NULL DEFAULT '[]',
+  reply_to_json TEXT,
+  subject TEXT NOT NULL DEFAULT '',
+  date INTEGER NOT NULL,
+  snippet TEXT NOT NULL DEFAULT '',
   body_text TEXT NOT NULL DEFAULT '',
   body_html TEXT,
   folder TEXT NOT NULL,
@@ -89,29 +158,6 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE(account_id, gmail_id),
   UNIQUE(account_id, message_id_hdr)
 );
-CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id);
-CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_body_codec ON messages(body_codec);
-CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC)
-  WHERE body_state = 'missing';
-CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
-  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS attachments (
-  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  idx INTEGER NOT NULL,
-  part_id TEXT NOT NULL,
-  filename TEXT NOT NULL DEFAULT '',
-  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-  size INTEGER NOT NULL DEFAULT 0,
-  content_id TEXT,
-  disposition TEXT,
-  inline INTEGER NOT NULL DEFAULT 0,
-  fetch_id TEXT,
-  encoding TEXT,
-  PRIMARY KEY (message_id, idx)
-) WITHOUT ROWID;
 ";
 
 const SCHEMA_OPS: &str = "
@@ -135,7 +181,7 @@ fn schema() -> String {
 }
 
 /// PRAGMA user_version this build writes
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Contentless-delete FTS5 tables need this SQLite or newer
 const MIN_SQLITE: [u32; 3] = [3, 43, 0];
@@ -199,6 +245,8 @@ fn migrate_v2(c: &Connection) -> Result<()> {
          DROP INDEX IF EXISTS idx_messages_thread;
          CREATE INDEX idx_v1_hdr ON messages_v1(account_id, message_id_hdr, id);",
     )?;
+    // The shape v2–v5 steps work on (bodies inline); v6 moves them out
+    c.execute_batch(MESSAGES_V5_DDL)?;
     c.execute_batch(&schema())?;
     c.execute_batch(
         "INSERT INTO messages (
@@ -228,6 +276,11 @@ fn migrate_v3(c: &Connection) -> Result<()> {
         return Ok(());
     }
     let cols = column_names(c, "messages")?;
+    // Bodies already moved out (v6) and indexed: a marker written back by an
+    // older build must not re-add the columns or rebuild the index from them
+    if !cols.iter().any(|c| c == "body_text") {
+        return Ok(());
+    }
     if !cols.iter().any(|c| c == "body_codec") {
         c.execute_batch("ALTER TABLE messages ADD COLUMN body_codec TEXT NOT NULL DEFAULT 'none'")?;
     }
@@ -284,6 +337,33 @@ fn migrate_v5(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v6: bodies move out of `messages` into `bodies`. Every list query scans
+/// `messages`, and with the bodies inline (before folder, seen, flagged...)
+/// each scan walked every body's overflow pages: nearly the whole file per
+/// list. Message ids are kept, so the FTS rowids and attachments still match.
+/// `DROP COLUMN` rewrites rows in place, which keeps `attachments` (whose
+/// foreign key would cascade on a table swap) intact.
+fn migrate_v6(c: &Connection) -> Result<bool> {
+    if !has_table(c, "messages")? || !column_names(c, "messages")?.iter().any(|c| c == "body_text") {
+        return Ok(false);
+    }
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bodies (
+           message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+           body_text TEXT NOT NULL DEFAULT '',
+           body_html TEXT,
+           body_codec TEXT NOT NULL DEFAULT 'none'
+         );
+         INSERT OR REPLACE INTO bodies (message_id, body_text, body_html, body_codec)
+           SELECT id, body_text, body_html, body_codec FROM messages;
+         DROP INDEX IF EXISTS idx_messages_body_codec;
+         ALTER TABLE messages DROP COLUMN body_html;
+         ALTER TABLE messages DROP COLUMN body_text;
+         ALTER TABLE messages DROP COLUMN body_codec;",
+    )?;
+    Ok(true)
+}
+
 /// Run one migration step; true when it rewrote rows (worth a VACUUM after)
 fn run_migration(v: i64, c: &Connection) -> Result<bool> {
     match v {
@@ -291,6 +371,7 @@ fn run_migration(v: i64, c: &Connection) -> Result<bool> {
         3 => migrate_v3(c).map(|_| true),
         4 => migrate_v4(c).map(|_| false),
         5 => migrate_v5(c).map(|_| false),
+        6 => migrate_v6(c),
         _ => Ok(false),
     }
 }

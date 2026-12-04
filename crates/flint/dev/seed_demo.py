@@ -12,7 +12,7 @@ UI without touching a real mailbox:
 
     python3 crates/flint/dev/seed_demo.py /tmp/flint-big.db --threads 5000
 
-Same schema as the real store (user_version 5). The accounts have no
+Same schema as the real store (user_version 6). The accounts have no
 credentials, so sync logs an error per account and does nothing else, and
 downloading an attachment fails (shown as such). The one inline image is
 put in the attachment cache next to the database, so it renders.
@@ -45,11 +45,11 @@ CREATE TABLE IF NOT EXISTS messages (
   refs TEXT NOT NULL DEFAULT '[]', from_name TEXT, from_addr TEXT NOT NULL DEFAULT '',
   to_json TEXT NOT NULL DEFAULT '[]', cc_json TEXT NOT NULL DEFAULT '[]', reply_to_json TEXT,
   subject TEXT NOT NULL DEFAULT '', date INTEGER NOT NULL, snippet TEXT NOT NULL DEFAULT '',
-  body_text TEXT NOT NULL DEFAULT '', body_html TEXT, folder TEXT NOT NULL,
+  folder TEXT NOT NULL,
   seen INTEGER NOT NULL DEFAULT 0, flagged INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,
   category TEXT NOT NULL DEFAULT 'people', important INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'synced', send_after INTEGER, send_error TEXT,
-  body_codec TEXT NOT NULL DEFAULT 'none', body_state TEXT NOT NULL DEFAULT 'full',
+  body_state TEXT NOT NULL DEFAULT 'full',
   att_count INTEGER,
   thread_key TEXT GENERATED ALWAYS AS (COALESCE(thread_id, message_id_hdr)) VIRTUAL,
   UNIQUE(account_id, gmail_id), UNIQUE(account_id, message_id_hdr)
@@ -58,10 +58,14 @@ CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, dat
 CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id);
 CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_body_codec ON messages(body_codec);
 CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC) WHERE body_state = 'missing';
 CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
   WHERE att_count IS NULL AND gmail_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bodies (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  body_text TEXT NOT NULL DEFAULT '', body_html TEXT, body_codec TEXT NOT NULL DEFAULT 'none'
+);
+CREATE INDEX IF NOT EXISTS idx_bodies_codec ON bodies(body_codec);
 CREATE TABLE IF NOT EXISTS attachments (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
   part_id TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
@@ -247,7 +251,7 @@ def main(path: str, threads: int = 0) -> None:
         os.remove(path)
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
-    db.execute("PRAGMA user_version = 5")
+    db.execute("PRAGMA user_version = 6")
     db.execute("PRAGMA journal_mode = WAL")
     accounts = [
         ("acct-personal", ME["address"], ME["name"], "#4E9BF5"),
@@ -271,16 +275,17 @@ def main(path: str, threads: int = 0) -> None:
         mailbox = lambda m: {k: v for k, v in m.items() if v}
         cur = db.execute(
             """INSERT INTO messages (account_id, gmail_id, thread_id, message_id_hdr, refs, from_name, from_addr,
-               to_json, cc_json, reply_to_json, subject, date, snippet, body_text, body_html, folder, seen, flagged,
+               to_json, cc_json, reply_to_json, subject, date, snippet, folder, seen, flagged,
                category, important, state, send_error, att_count)
-               VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (acct, f"gm{n}" if gmail else None, thread if gmail else None, hdr, frm.get("name"), frm["address"],
              json.dumps([mailbox(t) for t in to]), json.dumps([mailbox(t) for t in (cc or [])]),
              json.dumps(reply_to) if reply_to else None, subject, NOW - ago,
              body[:140].replace("\n", " ") if snippet is None else snippet,
-             body, html, folder, int(seen), int(flagged), category, int(important), state, send_error,
+             folder, int(seen), int(flagged), category, int(important), state, send_error,
              sum(1 for a in atts if not a.get("inline"))),
         )
+        db.execute("INSERT INTO bodies (message_id, body_text, body_html) VALUES (?, ?, ?)", (cur.lastrowid, body, html))
         for i, a in enumerate(atts):
             db.execute(
                 """INSERT INTO attachments (message_id, idx, part_id, filename, mime_type, size, content_id,

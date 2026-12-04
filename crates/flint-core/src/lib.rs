@@ -4,7 +4,7 @@
 //! Two handles make up the public surface the GPUI app uses:
 //!
 //! - [`Store`]: the SQLite mail store
-//!   (`~/Library/Application Support/flint/mail.db`, `user_version` 5).
+//!   (`~/Library/Application Support/flint/mail.db`, `user_version` 6).
 //!   Every read the UI makes goes through it. Reads use their own WAL read
 //!   connections, so they never wait on sync writes. Safe to call from any
 //!   thread; calls block, so the UI runs them on a background executor.

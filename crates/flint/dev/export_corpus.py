@@ -57,10 +57,13 @@ def main():
     out = Path(args.out)
     (out / "html").mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
+    # v6 keeps bodies in their own table; older stores have them inline
+    split = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bodies'").fetchone()
+    source = "messages JOIN bodies ON bodies.message_id = messages.id" if split else "messages"
     rows = db.execute(
-        """SELECT account_id, COALESCE(gmail_id, message_id_hdr, CAST(id AS TEXT)), date,
+        f"""SELECT account_id, COALESCE(gmail_id, message_id_hdr, CAST(id AS TEXT)), date,
                   from_name, from_addr, subject, folder, body_html, body_codec
-           FROM messages
+           FROM {source}
            WHERE body_html IS NOT NULL AND folder != 'drafts' AND state != 'draft'
            ORDER BY date DESC"""
     )

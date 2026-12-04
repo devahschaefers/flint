@@ -124,12 +124,12 @@ const UPSERT_SQL: &str = "
 INSERT INTO messages (
   account_id, gmail_id, thread_id, message_id_hdr, in_reply_to, refs,
   from_name, from_addr, to_json, cc_json, reply_to_json,
-  subject, date, snippet, body_text, body_html, body_codec, body_state,
+  subject, date, snippet, body_state,
   folder, seen, flagged, category, important, state
 ) VALUES (
   @accountId, @gmailId, @threadId, @messageIdHdr, @inReplyTo, @refs,
   @fromName, @fromAddr, @toJson, @ccJson, @replyToJson,
-  @subject, @dateMs, @snippet, @bodyText, @bodyHtml, @bodyCodec, @bodyState,
+  @subject, @dateMs, @snippet, @bodyState,
   @folder, @seen, @flagged, @category, @important, 'synced'
 )
 ON CONFLICT(account_id, gmail_id) DO UPDATE SET
@@ -140,12 +140,6 @@ ON CONFLICT(account_id, gmail_id) DO UPDATE SET
   important = excluded.important,
   snippet = CASE WHEN messages.snippet = '' THEN excluded.snippet ELSE messages.snippet END,
   state = CASE WHEN messages.state IN ('sent', 'synced') THEN 'synced' ELSE messages.state END,
-  body_text = CASE WHEN messages.body_state = 'missing' AND excluded.body_state = 'full'
-    THEN excluded.body_text ELSE messages.body_text END,
-  body_html = CASE WHEN messages.body_state = 'missing' AND excluded.body_state = 'full'
-    THEN excluded.body_html ELSE messages.body_html END,
-  body_codec = CASE WHEN messages.body_state = 'missing' AND excluded.body_state = 'full'
-    THEN excluded.body_codec ELSE messages.body_codec END,
   body_state = CASE WHEN messages.body_state = 'missing' AND excluded.body_state = 'full'
     THEN 'full' ELSE messages.body_state END
 ON CONFLICT(account_id, message_id_hdr) DO UPDATE SET
@@ -186,9 +180,6 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
 }
 
 fn upsert_one(c: &Connection, account_id: &AccountId, r: &ParsedMessage, hdr: Option<&str>) -> rusqlite::Result<i64> {
-    let missing = r.body_state == BodyState::Missing;
-    let body_text = encode_body(Some(if missing { "" } else { &r.body_text }));
-    let body_html = encode_body(if missing { None } else { r.body_html.as_deref() });
     let mut stmt = c.prepare_cached(UPSERT_SQL)?;
     stmt.query_row(
         named_params! {
@@ -206,9 +197,6 @@ fn upsert_one(c: &Connection, account_id: &AccountId, r: &ParsedMessage, hdr: Op
             "@subject": r.subject,
             "@dateMs": r.date_ms,
             "@snippet": r.snippet,
-            "@bodyText": body_text,
-            "@bodyHtml": body_html,
-            "@bodyCodec": DEFAULT_CODEC,
             "@bodyState": r.body_state,
             "@folder": r.folder,
             "@seen": r.seen as i64,
@@ -220,12 +208,39 @@ fn upsert_one(c: &Connection, account_id: &AccountId, r: &ParsedMessage, hdr: Op
     )
 }
 
+/// How a message's bodies row is written
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyWrite {
+    /// Only if the message has none yet (a fresh row; an adopted local row keeps its own)
+    IfAbsent,
+    /// Replace what is there
+    Replace,
+}
+
+/// Store a message's bodies, encoded with the current codec
+fn write_bodies(c: &Connection, id: i64, text: &str, html: Option<&str>, how: BodyWrite) -> rusqlite::Result<()> {
+    let verb = match how {
+        BodyWrite::IfAbsent => "INSERT OR IGNORE",
+        BodyWrite::Replace => "INSERT OR REPLACE",
+    };
+    c.prepare_cached(&format!(
+        "{verb} INTO bodies (message_id, body_text, body_html, body_codec) VALUES (?, ?, ?, ?)"
+    ))?
+    .execute(params![id, encode_body(Some(text)), encode_body(html), DEFAULT_CODEC])?;
+    Ok(())
+}
+
 /// (Re)index one row from what is stored: subject + decoded plain-text body
 pub(crate) fn index_row(c: &Connection, id: i64) -> Result<()> {
     let row: Option<(String, Option<StoredBody>, String)> = c
-        .query_row("SELECT subject, body_text, body_codec FROM messages WHERE id = ?", [id], |r| {
-            Ok((r.get(0)?, StoredBody::from_ref(r.get_ref(1)?), r.get(2)?))
-        })
+        .query_row(
+            "SELECT m.subject, b.body_text, COALESCE(b.body_codec, 'none')
+             FROM messages m LEFT JOIN bodies b ON b.message_id = m.id WHERE m.id = ?",
+            [id],
+            |r| {
+                Ok((r.get(0)?, StoredBody::from_ref(r.get_ref(1)?), r.get(2)?))
+            },
+        )
         .optional()?;
     let Some((subject, body, codec)) = row else { return Ok(()) };
     let body = decode_body(body.as_ref(), &codec)?.unwrap_or_default();
@@ -240,11 +255,14 @@ fn unindex_row(c: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Every column a message read needs (db.ts reads `SELECT *`)
+/// Every column a message read needs, bodies included; read from [`MSG_FROM`]
 pub(crate) const MSG_COLS: &str = "id, account_id, gmail_id, gmail_draft_id, thread_id, thread_key, message_id_hdr, \
 in_reply_to, refs, from_name, from_addr, to_json, cc_json, reply_to_json, subject, date, snippet, \
-body_text, body_html, body_codec, folder, seen, flagged, answered, category, important, state, \
-send_after, send_error, att_count";
+body_text, body_html, COALESCE(body_codec, 'none') AS body_codec, folder, seen, flagged, answered, category, \
+important, state, send_after, send_error, att_count";
+
+/// A message with its bodies (a row without one reads as empty bodies)
+pub(crate) const MSG_FROM: &str = "messages LEFT JOIN bodies ON bodies.message_id = messages.id";
 
 /// A messages row as read (bodies still encoded)
 pub(crate) struct MessageRow {
@@ -386,7 +404,7 @@ impl MessageRow {
 }
 
 fn query_messages(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> Result<Vec<MessageRow>> {
-    let mut stmt = c.prepare_cached(&format!("SELECT {MSG_COLS} FROM messages {sql_tail}"))?;
+    let mut stmt = c.prepare_cached(&format!("SELECT {MSG_COLS} FROM {MSG_FROM} {sql_tail}"))?;
     let rows = stmt.query_map(p, message_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -409,7 +427,10 @@ fn into_wire_with_attachments(c: &Connection, rows: Vec<MessageRow>) -> Result<V
 /// A row's HTML body, decoded, when it has one stored
 pub(crate) fn decode_html_of(c: &Connection, id: i64) -> Result<Option<String>> {
     let row: Option<(Option<StoredBody>, String, BodyState)> = c
-        .prepare_cached("SELECT body_html, body_codec, body_state FROM messages WHERE id = ?")?
+        .prepare_cached(
+            "SELECT b.body_html, COALESCE(b.body_codec, 'none'), m.body_state
+             FROM messages m LEFT JOIN bodies b ON b.message_id = m.id WHERE m.id = ?",
+        )?
         .query_row([id], |r| Ok((StoredBody::from_ref(r.get_ref(0)?), r.get(1)?, r.get(2)?)))
         .optional()?;
     match row {
@@ -435,7 +456,7 @@ fn count_uncompacted_on(c: &Connection) -> Result<i64> {
     let marks = vec!["?"; STALE_CODECS.len()].join(", ");
     count(
         c,
-        &format!("SELECT COUNT(*) FROM messages WHERE body_codec IN ({marks})"),
+        &format!("SELECT COUNT(*) FROM bodies WHERE body_codec IN ({marks})"),
         rusqlite::params_from_iter(STALE_CODECS),
     )
 }
@@ -481,6 +502,18 @@ impl Db {
                     super::attachments::write_attachments(tx, id, list)?;
                 }
                 let filled = before.is_some_and(|(_, s)| s == BodyState::Missing) && r.body_state == BodyState::Full;
+                // A new row gets its bodies (empty while still missing); a
+                // metadata-only row gets them once they arrive; otherwise the
+                // stored ones stand, as they always did
+                if filled {
+                    write_bodies(tx, id, &r.body_text, r.body_html.as_deref(), BodyWrite::Replace)?;
+                } else if before.is_none() {
+                    let (text, html) = match r.body_state {
+                        BodyState::Missing => ("", None),
+                        BodyState::Full => (r.body_text.as_str(), r.body_html.as_deref()),
+                    };
+                    write_bodies(tx, id, text, html, BodyWrite::IfAbsent)?;
+                }
                 if before.is_none() || filled {
                     index_row(tx, id)?;
                 }
@@ -553,8 +586,8 @@ impl Db {
         self.write_tx(|tx| {
             let marks = vec!["?"; STALE_CODECS.len()].join(", ");
             let mut select = tx.prepare(&format!(
-                "SELECT id, body_text, body_html, body_codec FROM messages
-                 WHERE body_codec IN ({marks}) ORDER BY id LIMIT ?"
+                "SELECT message_id, body_text, body_html, body_codec FROM bodies
+                 WHERE body_codec IN ({marks}) ORDER BY message_id LIMIT ?"
             ))?;
             let mut args: Vec<rusqlite::types::Value> =
                 STALE_CODECS.iter().map(|s| rusqlite::types::Value::Text(s.to_string())).collect();
@@ -571,7 +604,7 @@ impl Db {
                 let best = best_plain_text(&text, html.as_deref());
                 let enc_text = encode_body(Some(&best));
                 let enc_html = encode_body(html.as_deref());
-                tx.prepare_cached("UPDATE messages SET body_text = ?, body_html = ?, body_codec = ? WHERE id = ?")?
+                tx.prepare_cached("UPDATE bodies SET body_text = ?, body_html = ?, body_codec = ? WHERE message_id = ?")?
                     .execute(params![enc_text, enc_html, DEFAULT_CODEC, id])?;
                 out.processed += 1;
                 out.bytes_before += stored_size(text_stored.as_ref()) + stored_size(html_stored.as_ref());
@@ -597,9 +630,9 @@ impl Db {
                         EXISTS (SELECT 1 FROM messages o JOIN accounts a ON a.id = o.account_id
                                 WHERE o.account_id = m.account_id AND o.thread_key = m.thread_key
                                   AND lower(o.from_addr) = lower(a.email)),
-                        m.body_html, m.body_codec
-                 FROM messages m
-                 WHERE m.date >= ? AND m.folder = 'inbox' AND m.body_html IS NOT NULL AND m.body_state = 'full'
+                        b.body_html, b.body_codec
+                 FROM messages m JOIN bodies b ON b.message_id = m.id
+                 WHERE m.date >= ? AND m.folder = 'inbox' AND b.body_html IS NOT NULL AND m.body_state = 'full'
                  ORDER BY m.date DESC LIMIT ?",
             )?;
             let rows = stmt.query_map(params![since_ms, limit as i64], |r| {
@@ -748,13 +781,13 @@ impl Db {
             for account in accounts {
                 let mut seen = HashSet::new();
                 let mut stmt = c.prepare_cached(&format!(
-                    "SELECT {MSG_COLS} FROM messages WHERE account_id = ? ORDER BY date DESC LIMIT ?"
+                    "SELECT {MSG_COLS} FROM {MSG_FROM} WHERE account_id = ? ORDER BY date DESC LIMIT ?"
                 ))?;
                 let latest = stmt
                     .query_map(params![account.id, per_account as i64], |r| Ok((r.get::<_, i64>("id")?, message_row(r)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut stmt = c.prepare_cached(&format!(
-                    "SELECT {MSG_COLS} FROM messages WHERE account_id = ? AND (flagged = 1 OR folder = 'drafts' OR state NOT IN ('synced'))"
+                    "SELECT {MSG_COLS} FROM {MSG_FROM} WHERE account_id = ? AND (flagged = 1 OR folder = 'drafts' OR state NOT IN ('synced'))"
                 ))?;
                 let pinned = stmt
                     .query_map([&account.id], |r| Ok((r.get::<_, i64>("id")?, message_row(r)?)))?
@@ -887,12 +920,12 @@ impl Db {
                 "INSERT INTO messages (
                   account_id, thread_id, message_id_hdr, in_reply_to, refs,
                   from_name, from_addr, to_json, cc_json,
-                  subject, date, snippet, body_text, body_html, body_codec, body_state,
+                  subject, date, snippet, body_state,
                   folder, seen, flagged, answered, category, important, state, send_after, send_error, att_count
                 ) VALUES (
                   @accountId, @threadId, @messageIdHdr, @inReplyTo, @refs,
                   @fromName, @fromAddr, @toJson, @ccJson,
-                  @subject, @date, @snippet, @bodyText, @bodyHtml, @bodyCodec, 'full',
+                  @subject, @date, @snippet, 'full',
                   @folder, 1, 0, 0, @category, 0, @state, @sendAfter, NULL, 0
                 )
                 ON CONFLICT(account_id, message_id_hdr) DO UPDATE SET
@@ -906,9 +939,6 @@ impl Db {
                   subject = excluded.subject,
                   date = excluded.date,
                   snippet = excluded.snippet,
-                  body_text = excluded.body_text,
-                  body_html = excluded.body_html,
-                  body_codec = excluded.body_codec,
                   body_state = 'full',
                   folder = excluded.folder,
                   category = excluded.category,
@@ -931,9 +961,6 @@ impl Db {
                     "@subject": input.subject,
                     "@date": now,
                     "@snippet": js_slice(&input.text, 200),
-                    "@bodyText": encode_body(Some(&input.text)),
-                    "@bodyHtml": encode_body(input.html.as_deref()),
-                    "@bodyCodec": DEFAULT_CODEC,
                     "@folder": folder,
                     "@category": input.category.unwrap_or_default(),
                     "@state": state,
@@ -941,6 +968,7 @@ impl Db {
                 },
                 |r| r.get(0),
             )?;
+            write_bodies(tx, id, &input.text, input.html.as_deref(), BodyWrite::Replace)?;
             index_row(tx, id)
         })
     }

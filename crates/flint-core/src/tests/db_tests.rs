@@ -1,7 +1,7 @@
 //! db.test.ts: migrations v1 → v4, sync upserts, local message rows
 
 use super::*;
-use crate::db::LocalPatch;
+use crate::db::{LocalPatch, SCHEMA_VERSION};
 use rusqlite::Connection;
 
 /// The schema as shipped before lifecycle columns existed (commit 8da96e5)
@@ -82,7 +82,7 @@ fn inspect(path: &std::path::Path) -> Inspected {
     let mut stmt = raw
         .prepare(
             "SELECT gmail_id, message_id_hdr, thread_id, seen, answered, state, send_after, send_error, gmail_draft_id, body_text
-             FROM messages ORDER BY id",
+             FROM messages LEFT JOIN bodies ON bodies.message_id = messages.id ORDER BY messages.id",
         )
         .unwrap();
     let rows = stmt
@@ -120,7 +120,7 @@ fn v1_rebuild_keeps_rows_and_dedupes_message_id_headers() {
     let store = open_at(&path, ManualClock::new(T0));
     let db = &store.db;
     let i = inspect(&path);
-    assert_eq!(i.version, 5);
+    assert_eq!(i.version, SCHEMA_VERSION);
     let gid = |r: &RawMsg| r.0.clone().unwrap();
     assert_eq!(i.rows.iter().map(gid).collect::<Vec<_>>(), strings(&["g1", "g2", "g3", "g4", "g5"]));
     let hdrs: Vec<Option<&str>> = i.rows.iter().map(|r| r.1.as_deref()).collect();
@@ -155,7 +155,7 @@ fn accepts_a_v1_database_with_no_messages() {
     build_v1(&path, &["a"], &[]);
     let store = open_at(&path, ManualClock::new(T0));
     let i = inspect(&path);
-    assert_eq!(i.version, 5);
+    assert_eq!(i.version, SCHEMA_VERSION);
     assert!(i.rows.is_empty());
     assert_eq!(store.db.list_accounts().unwrap().len(), 1);
 }
@@ -171,14 +171,14 @@ fn reopening_a_migrated_database_changes_nothing() {
     let _store = open_at(&path, ManualClock::new(T0));
     let second = inspect(&path);
     assert_eq!(second, first);
-    assert_eq!(second.version, 5);
+    assert_eq!(second.version, SCHEMA_VERSION);
 }
 
 #[test]
 fn fresh_database_goes_straight_to_current_version() {
     let t = fresh();
     let i = inspect(&t.path());
-    assert_eq!(i.version, 5);
+    assert_eq!(i.version, SCHEMA_VERSION);
     assert!(i.rows.is_empty());
     let db = t.db();
     create_account(db, "a", "me@example.com");

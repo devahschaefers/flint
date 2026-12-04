@@ -3,7 +3,7 @@
 //! their modules)
 
 use super::*;
-use crate::db::SearchHit;
+use crate::db::{SearchHit, SCHEMA_VERSION};
 use crate::storage::compactor::{Compactor, CompactorOptions};
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -88,7 +88,11 @@ struct RawRow {
 fn raw_rows(path: &std::path::Path) -> Vec<RawRow> {
     let raw = Connection::open(path).unwrap();
     let mut stmt =
-        raw.prepare("SELECT gmail_id, body_text, body_html, body_codec, body_state FROM messages ORDER BY id").unwrap();
+        raw.prepare(
+            "SELECT gmail_id, body_text, body_html, body_codec, body_state
+             FROM messages JOIN bodies ON bodies.message_id = messages.id ORDER BY messages.id",
+        )
+        .unwrap();
     stmt.query_map([], |r| {
         let (tb, tbytes) = match r.get_ref(1)? {
             ValueRef::Blob(b) => (true, b.to_vec()),
@@ -333,7 +337,7 @@ fn v2_to_v3_adds_columns_builds_the_index_and_vacuums() {
 
     let store = open_at(&path, ManualClock::new(T0));
     let db = &store.db;
-    assert_eq!(pragma(&path, "user_version"), 5);
+    assert_eq!(pragma(&path, "user_version"), SCHEMA_VERSION);
     assert_eq!(pragma(&path, "freelist_count"), 0);
     let after = raw_rows(&path);
     assert_eq!(after.len(), 21);
@@ -572,7 +576,7 @@ fn v3_rerun_over_compressed_rows_keeps_the_index_whole() {
     Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 2").unwrap();
     let store = open_at(&path, ManualClock::new(T0));
     let db = &store.db;
-    assert_eq!(pragma(&path, "user_version"), 5);
+    assert_eq!(pragma(&path, "user_version"), SCHEMA_VERSION);
     assert!(raw_rows(&path).iter().all(|r| r.codec == "zstd"));
     assert_eq!(db.count_indexed().unwrap(), 7);
     assert_eq!(db.search_messages("\"text 3\"", None, None).unwrap().len(), 1);
@@ -618,9 +622,120 @@ fn text_rows_and_node_style_frames_decode_side_by_side() {
     let frame = enc.finish().unwrap();
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE messages SET body_text = ?, body_codec = 'zstd' WHERE gmail_id = 'stub'", [frame])
+        .execute(
+            "UPDATE bodies SET body_text = ?, body_codec = 'zstd'
+             WHERE message_id = (SELECT id FROM messages WHERE gmail_id = 'stub')",
+            [frame],
+        )
         .unwrap();
     assert_eq!(store.db.get_message_wire(&"a".into(), &"stub".into()).unwrap().unwrap().body_text, "written by node");
     assert!(store.db.get_message_wire(&"a".into(), &"g0".into()).unwrap().unwrap().body_text.starts_with("text 0 "));
     assert!(!raw_rows(&path)[0].text_bytes.is_empty());
 }
+
+// ---------- v6: bodies apart from the metadata rows ----------
+
+/// A store as v5 left it: bodies inline in `messages`, no `bodies` table
+fn downgrade_to_v5(path: &std::path::Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE messages ADD COLUMN body_text TEXT NOT NULL DEFAULT '';
+             ALTER TABLE messages ADD COLUMN body_html TEXT;
+             ALTER TABLE messages ADD COLUMN body_codec TEXT NOT NULL DEFAULT 'none';
+             UPDATE messages SET (body_text, body_html, body_codec) =
+               (SELECT body_text, body_html, body_codec FROM bodies WHERE message_id = messages.id);
+             DROP TABLE bodies;
+             CREATE INDEX idx_messages_body_codec ON messages(body_codec);
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+}
+
+fn column_names(path: &std::path::Path, table: &str) -> Vec<String> {
+    let c = Connection::open(path).unwrap();
+    let mut stmt = c.prepare(&format!("PRAGMA table_xinfo({table})")).unwrap();
+    stmt.query_map([], |r| r.get("name")).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[test]
+fn v6_moves_bodies_out_keeping_ids_attachments_and_search() {
+    let mut t = fresh();
+    create_account(t.db(), "a", "me@example.com");
+    let file = crate::types::Attachment {
+        part_id: "1".into(),
+        filename: "plan.pdf".into(),
+        mime_type: "application/pdf".into(),
+        ..Default::default()
+    };
+    t.db()
+        .upsert_messages(
+            &"a".into(),
+            &[
+                ParsedMessage {
+                    body_text: "the quarterly zeppelin plan".into(),
+                    body_html: Some("<p>the quarterly zeppelin plan</p>".into()),
+                    attachments: Some(vec![file]),
+                    ..rec("g1")
+                },
+                ParsedMessage { body_text: String::new(), body_html: None, body_state: BodyState::Missing, ..rec("g2") },
+            ],
+        )
+        .unwrap();
+    let before: Vec<i64> = {
+        let c = Connection::open(t.path()).unwrap();
+        let mut s = c.prepare("SELECT id FROM messages ORDER BY id").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    downgrade_to_v5(&t.path());
+    assert!(column_names(&t.path(), "messages").contains(&"body_text".to_string()));
+
+    t.reopen();
+    assert_eq!(pragma(&t.path(), "user_version"), SCHEMA_VERSION);
+    let cols = column_names(&t.path(), "messages");
+    for gone in ["body_text", "body_html", "body_codec"] {
+        assert!(!cols.contains(&gone.to_string()), "{gone} still on messages");
+    }
+    let c = Connection::open(t.path()).unwrap();
+    let ids: Vec<i64> = {
+        let mut s = c.prepare("SELECT message_id FROM bodies ORDER BY message_id").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(ids, before, "one bodies row per message, same ids");
+    let atts: i64 = c.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0)).unwrap();
+    assert_eq!(atts, 1, "the table rewrite must not cascade into attachments");
+
+    let g1 = t.db().get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap();
+    assert_eq!(g1.body_text, "the quarterly zeppelin plan");
+    assert_eq!(g1.body_html.as_deref(), Some("<p>the quarterly zeppelin plan</p>"));
+    assert_eq!(g1.attachments.len(), 1);
+    assert_eq!(t.db().search_messages("zeppelin", None, None).unwrap().len(), 1);
+    assert_eq!(t.db().list_missing_body_ids(&"a".into(), 10).unwrap(), vec!["g2".to_string()]);
+
+    // Reopening again changes nothing
+    t.reopen();
+    assert_eq!(t.db().get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap().body_text, "the quarterly zeppelin plan");
+}
+
+#[test]
+fn bodies_are_written_filled_and_dropped_with_their_message() {
+    let t = fresh();
+    create_account(t.db(), "a", "me@example.com");
+    let db = t.db();
+    db.upsert_messages(&"a".into(), &[ParsedMessage { body_text: String::new(), body_html: None, body_state: BodyState::Missing, ..rec("g1") }])
+        .unwrap();
+    assert_eq!(db.get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap().body_text, "");
+    // The full fetch fills the metadata-only row
+    db.upsert_messages(&"a".into(), &[ParsedMessage { body_text: "arrived later".into(), ..rec("g1") }]).unwrap();
+    assert_eq!(db.get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap().body_text, "arrived later");
+    assert_eq!(db.search_messages("arrived", None, None).unwrap().len(), 1);
+    // A later sync of a full row leaves the stored body alone
+    db.upsert_messages(&"a".into(), &[ParsedMessage { body_text: "something else".into(), ..rec("g1") }]).unwrap();
+    assert_eq!(db.get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap().body_text, "arrived later");
+
+    db.delete_message(&"a".into(), &"g1".into()).unwrap();
+    let left: i64 =
+        Connection::open(t.path()).unwrap().query_row("SELECT COUNT(*) FROM bodies", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "bodies go with their message");
+}
+

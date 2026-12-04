@@ -231,8 +231,8 @@ fn v5_migration_marks_stored_mail_unknown_without_rewriting_the_file() {
         c.execute_batch("BEGIN").unwrap();
         let mut insert = c
             .prepare(
-                "INSERT INTO messages (account_id, gmail_id, thread_id, message_id_hdr, subject, date, body_text, body_html, folder)
-                 VALUES ('acct', ?1, ?1, '<' || ?1 || '@x>', 'subject', ?2, 'some body text', '<p>html</p>', 'inbox')",
+                "INSERT INTO messages (account_id, gmail_id, thread_id, message_id_hdr, subject, date, folder)
+                 VALUES ('acct', ?1, ?1, '<' || ?1 || '@x>', 'subject', ?2, 'inbox')",
             )
             .unwrap();
         for i in 0..n {
@@ -250,7 +250,7 @@ fn v5_migration_marks_stored_mail_unknown_without_rewriting_the_file() {
     assert!(took < Duration::from_secs(5), "{took:?}");
     let c = Connection::open(t.path()).unwrap();
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, crate::db::SCHEMA_VERSION);
     // Nothing rewritten, so no VACUUM: the free pages the downgrade left are still there
     let free_after: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap();
     assert!(free_before > 0 && free_after > 0, "{free_before} → {free_after}");
