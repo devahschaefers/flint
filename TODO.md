@@ -68,3 +68,18 @@ delta). Still open, roughly in order:
     presets (Fastmail, Outlook.com with OAuth, …) and a manual-settings form.
   - Off macOS there is no keychain, so secrets (Gmail refresh tokens, and now app-specific
     passwords) are stored `plain:` in the database; use the Secret Service on Linux.
+
+## 4. Revisit: what stays in memory, and a virtualized list
+Decided for now (Dec 2026) so the blank-list fix could land; to be revisited in detail:
+- Metadata: every list visited this session keeps its first 1000 conversations in memory,
+  and nothing evicts a list. Decide which lists to keep (current + last few? by memory
+  budget?), whether 1000 is the right depth, and when a kept list is refreshed or dropped.
+- Bodies: decoded message data (not rendered HTML) for the top 50 conversations of the
+  current page, read from disk only (never fetched from the server in the background).
+  Revisit the 50, whether hovered/next conversations count, what happens on scroll, and
+  whether rendered documents should be kept too.
+- All of this policy lives in one file (`crates/flint/src/cache_policy.rs`, planned) so it
+  can change without touching the loaders.
+- Virtualized list: the list view lays out and paints every loaded row on every redraw,
+  on screen or not. Moving to GPUI's `uniform_list`/`list` (only visible rows built) is
+  the likely fix once lists hold up to 1000 rows; decide together with the policy above.

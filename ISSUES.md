@@ -189,10 +189,15 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 
 ## Fixed
 
+- ~~**Medium** — GPUI app: the thread view keyed each message by its Message-ID header, else
+  its Gmail id, else the empty string (`message_key` in `views/thread.rs`), so two messages in
+  one conversation with neither shared a key: expanding one expanded both, and they could
+  show each other's rendered HTML.~~ Messages carry their row id (`MessageId`) and the
+  thread view keys by it. `879e759`
 - ~~**Medium** — `Db::open` opened a store whose `user_version` was newer than the build's
   `SCHEMA_VERSION`, running this build's schema block over it and reading rows it may not
   understand.~~ It now refuses such a store with an error and leaves the file alone.
-  `7907279`
+  `48c841c`
 - ~~**Medium** — GPUI app: "Mark all done" on the top date section of a big inbox blanked
   the list for a moment. Only part of that section was loaded, so hiding it left nothing,
   and reloads and page loads meanwhile fetched only rows that then hid.~~ The rows after
