@@ -180,7 +180,7 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
 - ~~**Medium** — `Db::open` opened a store whose `user_version` was newer than the build's
   `SCHEMA_VERSION`, running this build's schema block over it and reading rows it may not
   understand.~~ It now refuses such a store with an error and leaves the file alone.
-  (this branch)
+  `7907279`
 - ~~**Medium** — GPUI app: "Mark all done" on the top date section of a big inbox blanked
   the list for a moment. Only part of that section was loaded, so hiding it left nothing,
   and reloads and page loads meanwhile fetched only rows that then hid.~~ The rows after

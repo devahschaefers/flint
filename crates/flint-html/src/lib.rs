@@ -621,7 +621,7 @@ pub struct HtmlWorker {
 }
 
 enum Job {
-    Render { id: u64, html: String, opts: RenderOptions, reply: std::sync::mpsc::Sender<Result<Painted>> },
+    Render { id: u64, html: Arc<str>, opts: RenderOptions, reply: std::sync::mpsc::Sender<Result<Painted>> },
     LinkAt { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<String>> },
     Hover { id: u64, x: f32, y: f32, reply: std::sync::mpsc::Sender<Option<select::Hover>> },
     Select { id: u64, from: select::Edge, to: select::Edge, reply: std::sync::mpsc::Sender<Option<select::Selected>> },
@@ -721,7 +721,7 @@ impl HtmlWorker {
     }
 
     /// Lay out and paint; blocks until done. Replaces any document under `id`.
-    pub fn render(&self, id: u64, html: String, opts: RenderOptions) -> Result<Painted> {
+    pub fn render(&self, id: u64, html: Arc<str>, opts: RenderOptions) -> Result<Painted> {
         let (reply, rx) = std::sync::mpsc::channel();
         self.tx.send(Job::Render { id, html, opts, reply }).map_err(|_| anyhow::anyhow!("html worker gone"))?;
         rx.recv().map_err(|_| anyhow::anyhow!("html worker gone"))?
@@ -856,7 +856,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let painted = worker.render(10 + n as u64, html, opts()).unwrap();
+            let painted = worker.render(10 + n as u64, html.into(), opts()).unwrap();
             assert!(painted.height >= 30.0, "case {n}: {}", painted.height);
         }
     }
@@ -1012,7 +1012,7 @@ mod tests {
         let inner = "<table height='100%' width='100%'><tr><td><div style='height:100px'>x</div></td></tr></table>";
         let html = format!("<table width='100%'><tr><td><div style='height:600px'>tall</div></td><td>{inner}{inner}{inner}</td></tr></table>");
         let worker = HtmlWorker::spawn();
-        let painted = worker.render(43, html, opts()).unwrap();
+        let painted = worker.render(43, html.into(), opts()).unwrap();
         assert!(painted.height < 700.0, "{}", painted.height);
     }
 
@@ -1028,8 +1028,8 @@ mod tests {
         let limited = format!("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"><body style='margin:0'>{cells}");
         let standards = format!("<!DOCTYPE html><body style='margin:0'>{cells}");
         let worker = HtmlWorker::spawn();
-        assert_eq!(worker.render(50, limited, original()).unwrap().height, 100.0);
-        assert!(worker.render(51, standards, original()).unwrap().height > 100.0, "standards mode keeps the strut");
+        assert_eq!(worker.render(50, limited.into(), original()).unwrap().height, 100.0);
+        assert!(worker.render(51, standards.into(), original()).unwrap().height > 100.0, "standards mode keeps the strut");
     }
 
     #[test]
@@ -1091,7 +1091,7 @@ mod tests {
             <img src='https://x.example/a.png' width=600 height=200 style='display:block;width:100%;height:auto'>\
             <img src='{GIF}' width=600 height=200 style='display:block;width:100%;height:auto'></div></body>");
         let worker = HtmlWorker::spawn();
-        assert_eq!(worker.render(63, html, original()).unwrap().height, 100.0 + 300.0);
+        assert_eq!(worker.render(63, html.into(), original()).unwrap().height, 100.0 + 300.0);
     }
 
     #[test]
@@ -1170,7 +1170,7 @@ mod tests {
         let html = format!("<body style='margin:0'><img src='{GIF}' style='display:block;min-width:300px;height:0'>\
             <img src='{GIF}' style='display:block;width:300px;max-height:50px'></body>");
         let worker = HtmlWorker::spawn();
-        assert_eq!(worker.render(80, html, original()).unwrap().height, 50.0);
+        assert_eq!(worker.render(80, html.into(), original()).unwrap().height, 50.0);
     }
 
     #[test]

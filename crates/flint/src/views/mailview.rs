@@ -116,10 +116,10 @@ impl Pointer {
 }
 
 impl HtmlBody {
-    pub fn new(html: &str) -> Self {
+    pub fn new(html: Arc<str>) -> Self {
         HtmlBody {
             doc_id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
-            html: html.into(),
+            html,
             parts: None,
             image: None,
             height: 0.0,
@@ -199,7 +199,7 @@ impl FlintApp {
         let parts = message_parts.clone().map(|p| crate::attachments::parts_fetcher(engine.clone(), p, part_misses.clone()));
         let task = cx.background_spawn(async move {
             let opts = RenderOptions { width: target.width, scale: target.scale, fetch, parts, appearance: Appearance::Adaptive };
-            worker.render(doc_id, html.to_string(), opts).map(|p| {
+            worker.render(doc_id, html, opts).map(|p| {
                 let image = to_render_image(p.rgba, p.pixel_width, p.pixel_height);
                 (image, p.height, p.content_width, p.paper, p.lines)
             })
@@ -355,7 +355,7 @@ impl FlintApp {
                 for m in messages.iter().skip(n.saturating_sub(2)) {
                     if let Some(html) = &m.body_html {
                         let key = m.id;
-                        w.html.entry(key).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
+                        w.html.entry(key).or_insert_with(|| HtmlBody::new(html.clone())).set_parts(MessageParts::of(m));
                         keys.push(key);
                     }
                 }

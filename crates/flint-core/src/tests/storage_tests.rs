@@ -436,7 +436,7 @@ fn compacts_in_batches_keeps_reads_identical_and_is_idempotent() {
     let (dir, store) = migrated(10);
     let path = dir.path().join("mail.db");
     let db = &store.db;
-    let snapshot = |db: &Db| -> Vec<(Option<RemoteId>, String, Option<String>)> {
+    let snapshot = |db: &Db| -> Vec<(Option<RemoteId>, String, Option<Arc<str>>)> {
         let mut v: Vec<_> =
             db.query_window(100).unwrap().into_iter().map(|m| (m.gmail_id, m.body_text, m.body_html)).collect();
         v.sort();
@@ -460,7 +460,7 @@ fn compacts_in_batches_keeps_reads_identical_and_is_idempotent() {
     assert!(s.bytes_after < s.bytes_before);
 
     let derived = ["html-only", "stub"];
-    let keep = |v: Vec<(Option<RemoteId>, String, Option<String>)>| -> Vec<_> {
+    let keep = |v: Vec<(Option<RemoteId>, String, Option<Arc<str>>)>| -> Vec<_> {
         v.into_iter().filter(|r| !derived.contains(&r.0.as_deref().unwrap_or(""))).collect()
     };
     assert_eq!(keep(snapshot(db)), keep(before));

@@ -8,6 +8,7 @@
 pub use crate::ids::*;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::Arc;
 
 /// A closed set of values stored as TEXT: `as_str`/`parse` give the stored
 /// spelling, and `ToSql`/`FromSql` read and write it. With a `fallback`, a
@@ -275,7 +276,8 @@ pub struct WireMessage {
     pub date_ms: i64,
     pub snippet: String,
     pub body_text: String,
-    pub body_html: Option<String>,
+    /// Shared with the renderer's documents, never copied
+    pub body_html: Option<Arc<str>>,
     pub folder: Folder,
     pub seen: bool,
     pub flagged: bool,
@@ -641,4 +643,33 @@ pub struct PrefetchCandidate {
 pub struct SenderReads {
     pub received: u32,
     pub seen: u32,
+}
+
+/// Upper bounds on the hot types' sizes (64-bit), so they don't creep back.
+/// Before the type cleanup they were: WireThread 392, WireMessage 512,
+/// ThreadRef 48, ThreadLatest 168, ThreadCursor 56, Attachment 192,
+/// InboxGroup 64, WireAccount 128, WireOp 160, SearchResult 472 bytes, and
+/// a thread's folders took a 48-byte struct of counts.
+#[cfg(all(test, target_pointer_width = "64"))]
+mod size_tests {
+    use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    fn hot_types_stay_small() {
+        assert!(size_of::<WireThread>() <= 208, "WireThread {}", size_of::<WireThread>());
+        assert!(size_of::<WireMessage>() <= 440, "WireMessage {}", size_of::<WireMessage>());
+        assert!(size_of::<ThreadRef>() <= 32, "ThreadRef {}", size_of::<ThreadRef>());
+        assert!(size_of::<ThreadLatest>() <= 80, "ThreadLatest {}", size_of::<ThreadLatest>());
+        assert!(size_of::<ThreadCursor>() <= 40, "ThreadCursor {}", size_of::<ThreadCursor>());
+        assert!(size_of::<Attachment>() <= 184, "Attachment {}", size_of::<Attachment>());
+        assert!(size_of::<InboxGroup>() <= 40, "InboxGroup {}", size_of::<InboxGroup>());
+        assert!(size_of::<WireAccount>() <= 72, "WireAccount {}", size_of::<WireAccount>());
+        assert!(size_of::<WireOp>() <= 56, "WireOp {}", size_of::<WireOp>());
+        assert!(size_of::<SearchResult>() <= 280, "SearchResult {}", size_of::<SearchResult>());
+        assert!(size_of::<DraftRow>() <= 96, "DraftRow {}", size_of::<DraftRow>());
+        assert_eq!(size_of::<FolderSet>(), 1);
+        assert_eq!(size_of::<MessageId>(), 8);
+        assert_eq!(size_of::<Option<AccountId>>(), 16);
+    }
 }
