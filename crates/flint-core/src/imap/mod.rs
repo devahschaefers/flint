@@ -190,7 +190,7 @@ pub fn attachments_from_structure(bs: &BodyStructure<'_>) -> Vec<Attachment> {
             return;
         }
         let encoding = encoding_name(&other.transfer_encoding);
-        let octets = other.octets as i64;
+        let octets = u64::from(other.octets);
         if !message && filename.is_empty() && octets == 0 {
             return;
         }
@@ -202,7 +202,7 @@ pub fn attachments_from_structure(bs: &BodyStructure<'_>) -> Vec<Attachment> {
             .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').trim().to_string())
             .filter(|c| !c.is_empty());
         out.push(Attachment {
-            idx: out.len() as i64,
+            idx: out.len() as u32,
             part_id: if path.is_empty() { "1".into() } else { path_str(path) },
             filename,
             mime_type: mime,
@@ -1243,7 +1243,7 @@ mod tests {
     fn bodystructure_gives_every_attachment_and_its_section() {
         with_structure(&newsletter(), |bs| {
             let atts = attachments_from_structure(bs);
-            type Row<'a> = (&'a str, &'a str, &'a str, i64, bool, Option<&'a str>);
+            type Row<'a> = (&'a str, &'a str, &'a str, u64, bool, Option<&'a str>);
             let summary: Vec<Row> = atts
                 .iter()
                 .map(|a| (a.part_id.as_str(), a.filename.as_str(), a.mime_type.as_str(), a.size, a.inline, a.encoding.as_deref()))

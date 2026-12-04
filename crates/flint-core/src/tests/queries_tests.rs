@@ -63,7 +63,7 @@ fn groups_messages_into_conversations_with_the_newest_on_top() {
     assert_eq!((t1.count, t1.unread, t1.flagged), (2, 1, false));
     assert_eq!(t1.subject, "Re: Hello");
     assert_eq!(t1.latest_date_ms, 3000);
-    assert_eq!(t1.folders, FolderCounts { inbox: 2, ..Default::default() });
+    assert_eq!(t1.folders, FolderSet::EMPTY.with(Folder::Inbox));
     assert_eq!(t1.latest.from, mbox(Some("Other"), "other@x.com"));
     assert_eq!(t1.counterpart, Some(mbox(Some("Other"), "other@x.com")));
     assert!(page.threads[1].flagged);

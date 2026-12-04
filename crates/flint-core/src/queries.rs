@@ -26,9 +26,9 @@ WITH agg AS (
   SELECT account_id, thread_key,
     MAX(date) AS latest_date, COUNT(*) AS n, SUM(seen = 0) AS unread,
     MAX(flagged) AS flagged, MAX(important) AS important,
-    SUM(folder = 'inbox') AS f_inbox, SUM(folder = 'archive') AS f_archive,
-    SUM(folder = 'sent') AS f_sent, SUM(folder = 'drafts') AS f_drafts,
-    SUM(folder = 'trash') AS f_trash, SUM(folder = 'spam') AS f_spam,
+    MAX(folder = 'inbox') AS f_inbox, MAX(folder = 'archive') AS f_archive,
+    MAX(folder = 'sent') AS f_sent, MAX(folder = 'drafts') AS f_drafts,
+    MAX(folder = 'trash') AS f_trash, MAX(folder = 'spam') AS f_spam,
     MAX(COALESCE(att_count, 0) > 0) AS has_att,
     (SELECT x.id FROM messages x
        WHERE x.account_id = m.account_id AND x.thread_key = m.thread_key
@@ -37,10 +37,10 @@ WITH agg AS (
   WHERE (@accountId IS NULL OR account_id = @accountId) AND thread_key IS NOT NULL {inner_filter}
   GROUP BY account_id, thread_key
 )
-SELECT agg.account_id, agg.thread_key, agg.latest_date, agg.n, agg.unread, agg.flagged, agg.important, agg.has_att,
+SELECT agg.account_id, agg.thread_key, agg.latest_date, agg.n, agg.unread, agg.flagged, agg.has_att,
   agg.f_inbox, agg.f_archive, agg.f_sent, agg.f_drafts, agg.f_trash, agg.f_spam,
-  l.subject, l.snippet, l.category, l.from_name, l.from_addr, l.to_json,
-  l.folder AS latest_folder, l.state, l.send_after, l.send_error, l.message_id_hdr,
+  l.subject, l.category, l.from_name, l.from_addr, l.to_json,
+  l.folder AS latest_folder, l.state,
   (SELECT c.from_addr FROM messages c
      WHERE c.account_id = agg.account_id AND c.thread_key = agg.thread_key
        AND LOWER(c.from_addr) NOT IN {OWN_ADDRESSES}
@@ -55,6 +55,16 @@ JOIN messages l ON l.id = agg.latest_id
     )
 }
 
+/// The aggregate's per-folder columns (1 when some message is in it)
+const FOLDER_COLUMNS: [(&str, Folder); 6] = [
+    ("f_inbox", Folder::Inbox),
+    ("f_archive", Folder::Archive),
+    ("f_sent", Folder::Sent),
+    ("f_drafts", Folder::Drafts),
+    ("f_trash", Folder::Trash),
+    ("f_spam", Folder::Spam),
+];
+
 fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
     let to_json: String = r.get("to_json")?;
     let cp_addr: Option<String> = r.get("cp_addr")?;
@@ -67,25 +77,21 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireThread> {
         count: r.get("n")?,
         unread: r.get("unread")?,
         flagged: r.get("flagged")?,
-        important: r.get("important")?,
         category: r.get("category")?,
-        folders: FolderCounts {
-            inbox: r.get("f_inbox")?,
-            archive: r.get("f_archive")?,
-            sent: r.get("f_sent")?,
-            drafts: r.get("f_drafts")?,
-            trash: r.get("f_trash")?,
-            spam: r.get("f_spam")?,
+        folders: {
+            let mut set = FolderSet::EMPTY;
+            for (col, f) in FOLDER_COLUMNS {
+                if r.get(col)? {
+                    set.insert(f);
+                }
+            }
+            set
         },
         latest: ThreadLatest {
-            message_id_hdr: r.get("message_id_hdr")?,
             from: Mailbox { name: r.get("from_name")?, address: r.get("from_addr")? },
             to: serde_json::from_str(&to_json).unwrap_or_default(),
-            snippet: r.get("snippet")?,
             folder: r.get("latest_folder")?,
             state: r.get("state")?,
-            send_after_ms: r.get("send_after")?,
-            send_error: r.get("send_error")?,
         },
         counterpart: cp_addr.filter(|a| !a.is_empty()).map(|address| Mailbox { name: cp_name, address }),
         has_attachments: r.get("has_att")?,
