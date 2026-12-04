@@ -83,3 +83,15 @@ Decided for now (Dec 2026) so the blank-list fix could land; to be revisited in 
 - Virtualized list: the list view lays out and paints every loaded row on every redraw,
   on screen or not. Moving to GPUI's `uniform_list`/`list` (only visible rows built) is
   the likely fix once lists hold up to 1000 rows; decide together with the policy above.
+
+## 5. Public release (later; no paid Apple account for now)
+Installing for other people without per-update keychain prompts needs a stable Team ID:
+the keychain's partition list falls back to the build's cdhash for ad-hoc and self-signed
+builds, so those ask again after every update. Homebrew casks must also pass Gatekeeper now
+(Developer ID + notarization; `--no-quarantine` is gone). The paid route: a tag-triggered
+GitHub Actions release (sign, notarize, staple, upload) and a `devahschaefers/homebrew-flint`
+tap, with `script/app` signing under the same Team ID. Free routes trade away security
+(key in a 0600 file or an any-app keychain item) and still need "Open Anyway" once. Separate
+blocker: Gmail's restricted scopes cap an unverified OAuth app at 100 hand-added test users.
+For now, the owner's own Mac uses a free "Apple Development" certificate, which `script/app`
+picks up on its own.
