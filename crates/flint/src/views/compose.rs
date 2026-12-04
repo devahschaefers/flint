@@ -48,6 +48,25 @@ fn input_with(window: &mut Window, cx: &mut Context<FlintApp>, placeholder: &'st
 
 impl FlintApp {
     /// Open the composer: blank, editing `draft`, or prefilled with a recipient
+    /// Open a stored draft in the composer; the list holds no bodies, so
+    /// the message is read in full off the UI thread first
+    pub fn open_draft(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let load = cx.background_spawn(async move { engine.store().message(id) });
+        cx.spawn_in(window, async move |this, cx| match load.await {
+            Ok(Some(draft)) => {
+                this.update_in(cx, |this, window, cx| {
+                    this.open_compose(Some(draft), None, window, cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+            Ok(None) => {} // sent or deleted meanwhile
+            Err(err) => log::error!("open draft failed: {err:#}"),
+        })
+        .detach();
+    }
+
     pub fn open_compose(&mut self, draft: Option<WireMessage>, prefill_to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.connected() {
             return;

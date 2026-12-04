@@ -132,7 +132,9 @@ impl FlintApp {
             .map(|u| u.inbox_unread)
             .sum();
         let Some(list) = self.list() else { return div().into_any_element() };
-        let groups = list.overview.as_ref().map(|o| o.groups.clone()).unwrap_or_default();
+        // Reference counts, not copies: the rows stay put while this renders
+        let overview = list.overview.clone();
+        let groups = overview.as_ref().map_or(&[][..], |o| &o.groups);
         let threads = list.threads.clone();
         let empty = groups.is_empty() && threads.is_empty() && list.loaded_once && !list.loading;
 
@@ -673,13 +675,14 @@ impl FlintApp {
             .into_any_element()
     }
 
-    fn draft_row(&mut self, ix: usize, draft: &WireMessage, cx: &mut Context<Self>) -> AnyElement {
+    fn draft_row(&mut self, ix: usize, draft: &DraftRow, cx: &mut Context<Self>) -> AnyElement {
         let contacts = self.contacts.clone();
         let resolved = draft.to.first().map(|m| contacts.resolve(m));
         let name = if draft.to.is_empty() { "(no recipient)".to_string() } else { contacts.names(&draft.to) };
         let subject = if draft.subject.is_empty() || draft.subject == "(no subject)" { "Untitled".to_string() } else { draft.subject.clone() };
-        let (d_open, d_open2, d_menu) = (draft.clone(), draft.clone(), draft.clone());
+        let id = draft.id;
         let (acct, hdr) = (draft.account_id.clone(), draft.message_id_hdr.clone().unwrap_or_default());
+        let (menu_acct, menu_hdr) = (acct.clone(), hdr.clone());
         let hovered = self.hovered_row == Some(("draft", ix));
 
         div()
@@ -695,18 +698,16 @@ impl FlintApp {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(c(ROW)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_compose(Some(d_open.clone()), None, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_draft(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    let (edit, del) = (d_menu.clone(), d_menu.clone());
+                    let (acct, hdr) = (menu_acct.clone(), menu_hdr.clone());
                     let entries = vec![
-                        MenuEntry::Item("Edit draft".into(), Rc::new(move |this, w, cx| this.open_compose(Some(edit.clone()), None, w, cx))),
+                        MenuEntry::Item("Edit draft".into(), Rc::new(move |this, w, cx| this.open_draft(id, w, cx))),
                         MenuEntry::Item(
                             "Delete draft".into(),
-                            Rc::new(move |this, _, cx| {
-                                this.delete_draft(del.account_id.clone(), del.message_id_hdr.clone().unwrap_or_default(), cx)
-                            }),
+                            Rc::new(move |this, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)),
                         ),
                     ];
                     this.show_context_menu(ev.position, entries, cx);
@@ -744,7 +745,7 @@ impl FlintApp {
                             .text_size(px(13.))
                             .text_color(c(STRONG))
                             .child(row_action(("draft-del", ix), "Delete", false, Box::new(cx.listener(move |this, _, _, cx| this.delete_draft(acct.clone(), hdr.clone(), cx)))))
-                            .child(row_action(("draft-open", ix), "Open", true, Box::new(cx.listener(move |this, _, w, cx| this.open_compose(Some(d_open2.clone()), None, w, cx)))))
+                            .child(row_action(("draft-open", ix), "Open", true, Box::new(cx.listener(move |this, _, w, cx| this.open_draft(id, w, cx)))))
                     } else {
                         row_meta(false, false, short_date(draft.date_ms))
                     }),
