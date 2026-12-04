@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   backfill_page_token TEXT, backfill_done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   gmail_id TEXT, gmail_draft_id TEXT, thread_id TEXT, message_id_hdr TEXT, in_reply_to TEXT,
   refs TEXT NOT NULL DEFAULT '[]', from_name TEXT, from_addr TEXT NOT NULL DEFAULT '',
@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id);
 CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC) WHERE body_state = 'missing';
 CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)

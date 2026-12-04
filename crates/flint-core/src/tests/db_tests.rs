@@ -135,7 +135,7 @@ fn v1_rebuild_keeps_rows_and_dedupes_message_id_headers() {
         assert!(i.tables.contains(&t.to_string()), "{t}");
     }
     assert!(!i.indexes.contains(&"idx_v1_hdr".to_string()));
-    for x in ["idx_messages_list", "idx_messages_date", "idx_messages_thread", "idx_messages_thread_key"] {
+    for x in ["idx_messages_list", "idx_messages_date", "idx_messages_thread_key"] {
         assert!(i.indexes.contains(&x.to_string()), "{x}");
     }
     assert_eq!(db.list_accounts().unwrap().iter().map(|a| a.id.clone()).collect::<Vec<_>>(), strings(&["a", "b"]));

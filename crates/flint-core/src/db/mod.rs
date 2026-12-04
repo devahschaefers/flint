@@ -37,7 +37,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   tokenize='unicode61 remove_diacritics 2'
 );";
 
-const SCHEMA_TABLES: &str = "
+const SCHEMA_ACCOUNTS: &str = "
 CREATE TABLE IF NOT EXISTS config (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -54,8 +54,42 @@ CREATE TABLE IF NOT EXISTS accounts (
   backfill_done INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY,
+";
+
+/// Indexes on `messages`, then the tables that hang off it
+const SCHEMA_AFTER_MESSAGES: &str = "
+CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC)
+  WHERE body_state = 'missing';
+CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
+  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS attachments (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  part_id TEXT NOT NULL,
+  filename TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  content_id TEXT,
+  disposition TEXT,
+  inline INTEGER NOT NULL DEFAULT 0,
+  fetch_id TEXT,
+  encoding TEXT,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
+";
+
+/// `messages` (metadata only; bodies are in `bodies`) under `table`, so the
+/// v6 rebuild can create it beside the old one. AUTOINCREMENT: an id is never
+/// handed out twice, so anything keyed by message id (FTS rowids, caches in
+/// the app) can't mistake a new message for a deleted one.
+fn messages_ddl(table: &str) -> String {
+    format!(
+        "
+CREATE TABLE IF NOT EXISTS {table} (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   gmail_id TEXT,
   gmail_draft_id TEXT,
@@ -86,39 +120,9 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE(account_id, gmail_id),
   UNIQUE(account_id, message_id_hdr)
 );
-CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(account_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id);
-CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(account_id, thread_key, date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_body_missing ON messages(account_id, date DESC)
-  WHERE body_state = 'missing';
-CREATE INDEX IF NOT EXISTS idx_messages_att_unknown ON messages(account_id, date DESC)
-  WHERE att_count IS NULL AND gmail_id IS NOT NULL;
--- Bodies live apart from the metadata rows, so a list (which scans
--- messages) never reads them: a body is touched only when it is shown,
--- indexed or compacted. One row per message, written with it.
-CREATE TABLE IF NOT EXISTS bodies (
-  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-  body_text TEXT NOT NULL DEFAULT '',
-  body_html TEXT,
-  body_codec TEXT NOT NULL DEFAULT 'none'
-);
-CREATE INDEX IF NOT EXISTS idx_bodies_codec ON bodies(body_codec);
-CREATE TABLE IF NOT EXISTS attachments (
-  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  idx INTEGER NOT NULL,
-  part_id TEXT NOT NULL,
-  filename TEXT NOT NULL DEFAULT '',
-  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
-  size INTEGER NOT NULL DEFAULT 0,
-  content_id TEXT,
-  disposition TEXT,
-  inline INTEGER NOT NULL DEFAULT 0,
-  fetch_id TEXT,
-  encoding TEXT,
-  PRIMARY KEY (message_id, idx)
-) WITHOUT ROWID;
-";
+"
+    )
+}
 
 /// `messages` as v5 had it, bodies inline: what the v2 step rebuilds a v1
 /// store into, so the steps after it (written against this shape) apply
@@ -160,6 +164,20 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 ";
 
+/// Bodies live apart from the metadata rows, so a list (which scans
+/// `messages`) never reads them: a body is touched only when it is shown,
+/// indexed, compacted or prefetched. One row per message, written with it,
+/// keyed by the message's id (its row id: no separate index needed).
+const BODIES_DDL: &str = "
+CREATE TABLE IF NOT EXISTS bodies (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  body_text TEXT NOT NULL DEFAULT '',
+  body_html TEXT,
+  body_codec TEXT NOT NULL DEFAULT 'none'
+);
+CREATE INDEX IF NOT EXISTS idx_bodies_codec ON bodies(body_codec);
+";
+
 const SCHEMA_OPS: &str = "
 CREATE TABLE IF NOT EXISTS ops (
   id INTEGER PRIMARY KEY,
@@ -177,7 +195,11 @@ CREATE INDEX IF NOT EXISTS idx_ops_due ON ops(state, next_attempt_at);
 
 /// The CREATE ... IF NOT EXISTS block describing the current shape (db.ts SCHEMA)
 fn schema() -> String {
-    format!("{SCHEMA_TABLES}{FTS_DDL}{SCHEMA_OPS}{}", imap::IMAP_DDL)
+    format!(
+        "{SCHEMA_ACCOUNTS}{}{SCHEMA_AFTER_MESSAGES}{BODIES_DDL}{FTS_DDL}{SCHEMA_OPS}{}",
+        messages_ddl("messages"),
+        imap::IMAP_DDL
+    )
 }
 
 /// PRAGMA user_version this build writes
@@ -337,30 +359,42 @@ fn migrate_v5(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v6: bodies move out of `messages` into `bodies`. Every list query scans
-/// `messages`, and with the bodies inline (before folder, seen, flagged...)
-/// each scan walked every body's overflow pages: nearly the whole file per
-/// list. Message ids are kept, so the FTS rowids and attachments still match.
-/// `DROP COLUMN` rewrites rows in place, which keeps `attachments` (whose
-/// foreign key would cascade on a table swap) intact.
+/// v6: one rebuild of `messages`. Bodies move into `bodies`: every list
+/// query scans `messages`, and with the bodies inline (ahead of folder,
+/// seen, flagged...) each scan walked every body's overflow pages, nearly the
+/// whole file per list. The new table also gets AUTOINCREMENT (see
+/// [`messages_ddl`]) and loses `idx_messages_thread`, which no query used.
+/// Message ids are copied as they are, so FTS rowids and attachments still
+/// match. Runs with foreign keys off (see `Db::open`), or dropping the old
+/// table would cascade into `attachments` and `bodies`.
 fn migrate_v6(c: &Connection) -> Result<bool> {
-    if !has_table(c, "messages")? || !column_names(c, "messages")?.iter().any(|c| c == "body_text") {
+    if !has_table(c, "messages")? {
         return Ok(false);
     }
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS bodies (
-           message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-           body_text TEXT NOT NULL DEFAULT '',
-           body_html TEXT,
-           body_codec TEXT NOT NULL DEFAULT 'none'
-         );
-         INSERT OR REPLACE INTO bodies (message_id, body_text, body_html, body_codec)
-           SELECT id, body_text, body_html, body_codec FROM messages;
-         DROP INDEX IF EXISTS idx_messages_body_codec;
-         ALTER TABLE messages DROP COLUMN body_html;
-         ALTER TABLE messages DROP COLUMN body_text;
-         ALTER TABLE messages DROP COLUMN body_codec;",
-    )?;
+    let old = column_names(c, "messages")?;
+    let table_sql: String =
+        c.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'", [], |r| r.get(0))?;
+    if !old.iter().any(|c| c == "body_text") && table_sql.contains("AUTOINCREMENT") {
+        return Ok(false);
+    }
+    c.execute_batch(BODIES_DDL)?;
+    if old.iter().any(|c| c == "body_text") {
+        c.execute_batch(
+            "INSERT OR REPLACE INTO bodies (message_id, body_text, body_html, body_codec)
+             SELECT id, body_text, body_html, body_codec FROM messages",
+        )?;
+    }
+    c.execute_batch(&messages_ddl("messages_v6"))?;
+    // Stored columns the two shapes share (table_info leaves out the generated thread_key)
+    let mut stmt = c.prepare("PRAGMA table_info(messages_v6)")?;
+    let new: Vec<String> = stmt.query_map([], |r| r.get("name"))?.collect::<rusqlite::Result<_>>()?;
+    let shared: Vec<&str> = new.iter().filter(|n| old.contains(n)).map(String::as_str).collect();
+    let cols = shared.join(", ");
+    c.execute_batch(&format!(
+        "INSERT INTO messages_v6 ({cols}) SELECT {cols} FROM messages;
+         DROP TABLE messages;
+         ALTER TABLE messages_v6 RENAME TO messages;"
+    ))?;
     Ok(true)
 }
 
@@ -412,6 +446,17 @@ fn maybe_vacuum(c: &Connection, after_migration: bool) -> Result<()> {
     Ok(())
 }
 
+/// Rows whose foreign key points at nothing
+fn foreign_key_violations(c: &Connection) -> Result<i64> {
+    let mut stmt = c.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    let mut n = 0;
+    while rows.next()?.is_some() {
+        n += 1;
+    }
+    Ok(n)
+}
+
 fn configure(c: &Connection) -> Result<()> {
     c.busy_timeout(BUSY_TIMEOUT)?;
     c.execute_batch("PRAGMA foreign_keys = ON")?;
@@ -451,18 +496,35 @@ impl Db {
         let upgrading = current < SCHEMA_VERSION && has_table(&c, "messages")?;
         let started = Instant::now();
         let mut rewrote = false;
+        // Steps that rebuild a table drop the old one; with foreign keys on,
+        // that drop would cascade into its children. Off for the upgrade
+        // (it can't change inside a transaction), checked before commit.
+        let orphans_before = if upgrading {
+            c.execute_batch("PRAGMA foreign_keys = OFF")?;
+            foreign_key_violations(&c)?
+        } else {
+            0
+        };
         {
             let tx = c.transaction()?;
             for v in current + 1..=SCHEMA_VERSION {
                 rewrote |= run_migration(v, &tx)?;
             }
             tx.execute_batch(&schema())?;
+            if upgrading {
+                let after = foreign_key_violations(&tx)?;
+                if after > orphans_before {
+                    bail!("migration v{current} → v{SCHEMA_VERSION} left {after} rows without their parent ({orphans_before} before); not applied");
+                }
+            }
+            // Never lower the marker: a newer build's store must not look old
             if current < SCHEMA_VERSION {
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             }
             tx.commit()?;
         }
         if upgrading {
+            c.execute_batch("PRAGMA foreign_keys = ON")?;
             log::info!(
                 "[db] migrated v{current} → v{SCHEMA_VERSION} in {} ms",
                 started.elapsed().as_millis()

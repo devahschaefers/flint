@@ -712,6 +712,15 @@ fn v6_moves_bodies_out_keeping_ids_attachments_and_search() {
     assert_eq!(t.db().search_messages("zeppelin", None, None).unwrap().len(), 1);
     assert_eq!(t.db().list_missing_body_ids(&"a".into(), 10).unwrap(), vec!["g2".to_string()]);
 
+    let sql: String = c
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'", [], |r| r.get(0))
+        .unwrap();
+    assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+    let unused: i64 = c
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_messages_thread'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(unused, 0);
+
     // Reopening again changes nothing
     t.reopen();
     assert_eq!(t.db().get_message_wire(&"a".into(), &"g1".into()).unwrap().unwrap().body_text, "the quarterly zeppelin plan");
@@ -739,3 +748,21 @@ fn bodies_are_written_filled_and_dropped_with_their_message() {
     assert_eq!(left, 0, "bodies go with their message");
 }
 
+
+#[test]
+fn a_deleted_message_id_is_never_handed_out_again() {
+    let t = fresh();
+    create_account(t.db(), "a", "me@example.com");
+    let db = t.db();
+    let id_of = |gmail: &str| -> i64 {
+        Connection::open(t.path())
+            .unwrap()
+            .query_row("SELECT id FROM messages WHERE gmail_id = ?", [gmail], |r| r.get(0))
+            .unwrap()
+    };
+    db.upsert_messages(&"a".into(), &[rec("g1"), rec("g2")]).unwrap();
+    let top = id_of("g2");
+    db.delete_message(&"a".into(), &"g2".into()).unwrap();
+    db.upsert_messages(&"a".into(), &[rec("g3")]).unwrap();
+    assert!(id_of("g3") > top, "the deleted top id {top} came back");
+}
