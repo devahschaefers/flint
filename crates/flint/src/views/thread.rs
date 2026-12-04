@@ -63,7 +63,7 @@ impl Drop for ThreadState {
 }
 
 pub fn message_key(m: &WireMessage) -> String {
-    m.message_id_hdr.clone().or_else(|| m.gmail_id.clone()).unwrap_or_default()
+    m.message_id_hdr.as_deref().or(m.gmail_id.as_deref()).unwrap_or_default().to_string()
 }
 
 impl ThreadState {

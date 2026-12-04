@@ -22,10 +22,10 @@ impl S {
         self.t.db()
     }
     fn msg(&self, id: &str) -> WireMessage {
-        self.db().get_message_wire(A, id).unwrap().expect("message")
+        self.db().get_message_wire(&A.into(), &id.into()).unwrap().expect("message")
     }
     fn ids(&self) -> Vec<String> {
-        let mut v = self.db().list_gmail_ids(A).unwrap();
+        let mut v = self.db().list_gmail_ids(&A.into()).unwrap();
         v.sort();
         v
     }
@@ -45,7 +45,7 @@ impl S {
     fn seed_local(&self) {
         self.db()
             .upsert_messages(
-                A,
+                &A.into(),
                 &[
                     rec("g1"),
                     ParsedMessage { seen: true, ..rec("g2") },
@@ -55,7 +55,7 @@ impl S {
             .unwrap();
     }
     fn history_id(&self) -> Option<String> {
-        self.db().get_history_id(A).unwrap()
+        self.db().get_history_id(&A.into()).unwrap()
     }
 }
 
@@ -66,7 +66,7 @@ fn fetched(id: &str) -> ParsedMessage {
 fn setup() -> S {
     let t = fresh();
     create_account(t.db(), A, "me@example.com");
-    t.db().set_history_id(A, "old-anchor").unwrap();
+    t.db().set_history_id(&A.into(), "old-anchor").unwrap();
     let api = FakeGmail::new();
     let sync = Arc::new(SyncEngine::new(
         t.db().clone(),
@@ -114,7 +114,7 @@ async fn full_resync_consults_every_state_label_and_their_precedence() {
     let s = setup();
     s.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[rec("a"), rec("b"), rec("c"), rec("d"), ParsedMessage { folder: Folder::Archive, ..rec("e") }],
         )
         .unwrap();
@@ -157,12 +157,12 @@ async fn full_resync_leaves_local_rows_without_a_gmail_id_alone() {
     s.seed_local();
     let li = LocalMessageInput { account_id: A.into(), subject: "unsent".into(), text: "body".into(), ..Default::default() };
     s.db()
-        .put_local_message(&li, "<draft@flint.local>", &mbox(Some("Me"), "me@example.com"), MessageState::Draft, Folder::Drafts, None)
+        .put_local_message(&li, &"<draft@flint.local>".into(), &mbox(Some("Me"), "me@example.com"), MessageState::Draft, Folder::Drafts, None)
         .unwrap();
     s.remote(&["g1", "g2", "g3"], &[("INBOX", &["g1", "g2"])]);
     s.sync.delta_all().await;
-    assert_eq!(s.db().get_local_message(A, "<draft@flint.local>").unwrap().unwrap().state, MessageState::Draft);
-    assert_eq!(s.db().count_messages(A).unwrap(), 4);
+    assert_eq!(s.db().get_local_message(&A.into(), &"<draft@flint.local>".into()).unwrap().unwrap().state, MessageState::Draft);
+    assert_eq!(s.db().count_messages(&A.into()).unwrap(), 4);
 }
 
 #[tokio::test]
@@ -177,15 +177,15 @@ async fn full_resync_keeps_just_sent_mail_gmail_has_not_listed_yet() {
         ..Default::default()
     };
     let h = "<sent@flint.local>";
-    s.db().put_local_message(&li, h, &mbox(Some("Me"), "me@example.com"), MessageState::Sent, Folder::Sent, None).unwrap();
+    s.db().put_local_message(&li, &h.into(), &mbox(Some("Me"), "me@example.com"), MessageState::Sent, Folder::Sent, None).unwrap();
     s.db()
-        .set_local_state(A, h, &crate::db::LocalPatch { gmail_id: Some(Some("g-just-sent".into())), ..Default::default() })
+        .set_local_state(&A.into(), &h.into(), &crate::db::LocalPatch { gmail_id: Some(Some("g-just-sent".into())), ..Default::default() })
         .unwrap();
     s.remote(&["g1", "g2", "g3"], &[("INBOX", &["g1", "g2"])]);
     s.sync.delta_all().await;
-    let l = s.db().get_local_message(A, h).unwrap().unwrap();
+    let l = s.db().get_local_message(&A.into(), &h.into()).unwrap().unwrap();
     assert_eq!((l.state, l.gmail_id.as_deref()), (MessageState::Sent, Some("g-just-sent")));
-    assert_eq!(s.db().count_messages(A).unwrap(), 4);
+    assert_eq!(s.db().count_messages(&A.into()).unwrap(), 4);
 }
 
 #[tokio::test]
@@ -232,7 +232,7 @@ async fn non_404_history_errors_are_rethrown_not_resynced() {
     let s = setup();
     s.seed_local();
     s.api.script(|sc| sc.list_history = reject(401, "unauthorized"));
-    let err = s.sync.delta_inner(A).await.unwrap_err();
+    let err = s.sync.delta_inner(&A.into()).await.unwrap_err();
     assert_eq!(gmail_status(&err), Some(401));
     assert_eq!(s.api.called(), vec!["listHistory"]);
     assert_eq!(s.history_id().as_deref(), Some("old-anchor"));
@@ -272,7 +272,7 @@ async fn delta_applies_adds_deletes_and_label_changes_and_advances_the_anchor() 
     let g1 = s.msg("g1");
     assert_eq!((g1.folder, g1.flagged, g1.seen), (Folder::Archive, true, true));
     assert_eq!(s.history_id().as_deref(), Some("h-next"));
-    assert!(!s.db().has_message(A, "unknown").unwrap());
+    assert!(!s.db().has_message(&A.into(), &"unknown".into()).unwrap());
 }
 
 #[tokio::test]
@@ -374,19 +374,19 @@ async fn backfill_stores_metadata_for_every_page_then_fills_bodies_newest_first(
             })
         }))
     });
-    s.sync.backfill_loop(A).await.unwrap();
+    s.sync.backfill_loop(&A.into()).await.unwrap();
 
     // Phase 1 done: everything browsable, nothing fetched in full yet
-    assert_eq!(s.db().get_backfill_state(A).unwrap().unwrap(), crate::db::BackfillState { page_token: None, done: true });
-    assert_eq!(s.db().count_messages(A).unwrap(), 3);
-    assert_eq!(s.db().count_missing_bodies(A).unwrap(), 3);
+    assert_eq!(s.db().get_backfill_state(&A.into()).unwrap().unwrap(), crate::db::BackfillState { page_token: None, done: true });
+    assert_eq!(s.db().count_messages(&A.into()).unwrap(), 3);
+    assert_eq!(s.db().count_missing_bodies(&A.into()).unwrap(), 3);
     let g2 = s.msg("g2");
     assert_eq!((g2.subject.as_str(), g2.body_text.as_str()), ("meta g2", ""));
     assert_eq!(s.api.count("getMessageMetadata"), 3);
     assert_eq!(s.db().search_messages("meta", None, None).unwrap().len(), 3);
 
     wait_for_body_fill(&s).await;
-    assert_eq!(s.db().count_missing_bodies(A).unwrap(), 0);
+    assert_eq!(s.db().count_missing_bodies(&A.into()).unwrap(), 0);
     let g1 = s.msg("g1");
     assert_eq!((g1.body_text.as_str(), g1.body_html.as_deref(), g1.seen), ("full body g1", Some("<p>full body g1</p>"), true));
     let order: Vec<Value> = s.api.args_of("getMessage").into_iter().map(|a| a[0].clone()).collect();
@@ -397,9 +397,9 @@ async fn backfill_stores_metadata_for_every_page_then_fills_bodies_newest_first(
 #[tokio::test]
 async fn backfill_skips_ids_it_already_holds() {
     let s = backfill_setup();
-    s.db().upsert_messages(A, &[rec("g2")]).unwrap();
+    s.db().upsert_messages(&A.into(), &[rec("g2")]).unwrap();
     s.api.script(|sc| sc.list_message_ids = Some(Box::new(|_| Ok(IdPage { ids: strings(&["g1", "g2"]), next_page_token: None }))));
-    s.sync.backfill_loop(A).await.unwrap();
+    s.sync.backfill_loop(&A.into()).await.unwrap();
     let meta: Vec<Value> = s.api.args_of("getMessageMetadata").into_iter().map(|a| a[0].clone()).collect();
     assert_eq!(meta, vec![json!("g1")]);
 }
@@ -407,58 +407,59 @@ async fn backfill_skips_ids_it_already_holds() {
 #[tokio::test]
 async fn body_fill_resumes_when_phase_1_is_already_done() {
     let s = backfill_setup();
-    s.db().upsert_messages(A, &[missing("g1")]).unwrap();
-    s.db().set_backfill_state(A, None, true).unwrap();
-    s.sync.start_body_fill(A);
+    s.db().upsert_messages(&A.into(), &[missing("g1")]).unwrap();
+    s.db().set_backfill_state(&A.into(), None, true).unwrap();
+    s.sync.start_body_fill(&A.into());
     wait_for_body_fill(&s).await;
     assert_eq!(s.msg("g1").body_text, "full body g1");
     // nothing to do: does not start
-    s.sync.start_body_fill(A);
+    s.sync.start_body_fill(&A.into());
     assert!(!s.sync.body_filling.lock().unwrap().contains(A));
 }
 
 #[tokio::test]
 async fn body_fill_drops_a_row_whose_message_gmail_no_longer_has() {
     let s = backfill_setup();
-    s.db().upsert_messages(A, &[missing("g1"), missing("gone")]).unwrap();
+    s.db().upsert_messages(&A.into(), &[missing("g1"), missing("gone")]).unwrap();
     s.api.script(|sc| {
         sc.get_message = Some(Box::new(|id: String| {
             Ok(if id == "gone" { None } else { Some(ParsedMessage { body_text: format!("full body {id}"), ..rec(&id) }) })
         }))
     });
-    s.sync.start_body_fill(A);
+    s.sync.start_body_fill(&A.into());
     wait_for_body_fill(&s).await;
-    assert!(!s.db().has_message(A, "gone").unwrap());
+    assert!(!s.db().has_message(&A.into(), &"gone".into()).unwrap());
     assert_eq!(s.msg("g1").body_text, "full body g1");
-    assert_eq!(s.db().count_missing_bodies(A).unwrap(), 0);
+    assert_eq!(s.db().count_missing_bodies(&A.into()).unwrap(), 0);
 }
 
 fn ensure_setup() -> S {
     let s = backfill_setup();
-    s.db().upsert_messages(A, &[missing("g1"), missing("g2"), missing("g3")]).unwrap();
+    s.db().upsert_messages(&A.into(), &[missing("g1"), missing("g2"), missing("g3")]).unwrap();
     s
 }
 
 #[tokio::test]
 async fn ensure_bodies_fetches_only_the_threads_missing_bodies() {
     let s = ensure_setup();
-    assert!(s.sync.ensure_bodies(A, "T1").await.unwrap());
+    assert!(s.sync.ensure_bodies(&A.into(), &"T1".into()).await.unwrap());
     assert_eq!(fetched_ids(&s.api), strings(&["g1", "g2"]));
-    let mut bodies: Vec<String> = s.db().query_thread(A, "T1").unwrap().into_iter().map(|m| m.body_text).collect();
+    let mut bodies: Vec<String> = s.db().query_thread(&A.into(), &"T1".into()).unwrap().into_iter().map(|m| m.body_text).collect();
     bodies.sort();
     assert_eq!(bodies, strings(&["full body g1", "full body g2"]));
     assert_eq!(s.msg("g3").body_text, "");
-    assert_eq!(s.db().count_missing_bodies(A).unwrap(), 1);
+    assert_eq!(s.db().count_missing_bodies(&A.into()).unwrap(), 1);
     // second open: nothing left to fetch
     s.api.clear();
-    assert!(!s.sync.ensure_bodies(A, "T1").await.unwrap());
+    assert!(!s.sync.ensure_bodies(&A.into(), &"T1".into()).await.unwrap());
     assert!(s.api.calls().is_empty());
 }
 
 #[tokio::test]
 async fn ensure_bodies_shares_one_fetch_between_concurrent_opens() {
     let s = ensure_setup();
-    let (a, b) = tokio::join!(s.sync.ensure_bodies(A, "T1"), s.sync.ensure_bodies(A, "T1"));
+    let (acct, key) = (AccountId::from(A), ThreadKey::from("T1"));
+    let (a, b) = tokio::join!(s.sync.ensure_bodies(&acct, &key), s.sync.ensure_bodies(&acct, &key));
     assert!(a.unwrap());
     assert!(b.unwrap());
     assert_eq!(s.api.count("getMessage"), 2);
@@ -469,9 +470,9 @@ async fn ensure_bodies_shares_one_fetch_between_concurrent_opens() {
 async fn ensure_bodies_propagates_a_failure_and_leaves_rows_missing() {
     let s = ensure_setup();
     s.api.script(|sc| sc.get_message = reject(0, "offline"));
-    let err = s.sync.ensure_bodies(A, "T1").await.unwrap_err();
+    let err = s.sync.ensure_bodies(&A.into(), &"T1".into()).await.unwrap_err();
     assert_eq!(gmail_status(&err), Some(0));
-    assert_eq!(s.db().count_missing_bodies(A).unwrap(), 3);
+    assert_eq!(s.db().count_missing_bodies(&A.into()).unwrap(), 3);
     assert!(s.sync.thread_fetches.lock().unwrap().is_empty());
 }
 
@@ -487,19 +488,19 @@ async fn status_reports_per_account_counts() {
 async fn an_account_without_credentials_cannot_build_a_client() {
     let s = setup();
     create_account(s.db(), "nocreds", "n@example.com");
-    let err = s.sync.api("nocreds").err().unwrap();
+    let err = s.sync.api(&"nocreds".into()).err().unwrap();
     assert!(err.to_string().contains("no stored credentials"));
     // with a stored token, a real client is built (no network until used)
-    s.db().save_refresh_token("nocreds", "1//tok").unwrap();
-    assert!(s.sync.api("nocreds").is_ok());
+    s.db().save_refresh_token(&"nocreds".into(), "1//tok").unwrap();
+    assert!(s.sync.api(&"nocreds".into()).is_ok());
 }
 
 #[tokio::test]
 async fn remove_account_drops_its_mail_and_client() {
     let s = setup();
     s.seed_local();
-    s.sync.remove_account(A).unwrap();
+    s.sync.remove_account(&A.into()).unwrap();
     assert!(s.db().list_accounts().unwrap().is_empty());
-    assert_eq!(s.db().count_messages(A).unwrap(), 0);
+    assert_eq!(s.db().count_messages(&A.into()).unwrap(), 0);
     assert!(s.sync.apis.lock().unwrap().is_empty());
 }

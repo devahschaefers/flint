@@ -10,7 +10,7 @@
 //! (`<account>/<message>/<index>/<name>`), so names never collide and the
 //! file keeps the name it was sent with when it is opened.
 
-use crate::types::Attachment;
+use crate::types::{AccountId, Attachment, RemoteId};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -46,7 +46,7 @@ fn short_hash(value: &str) -> String {
 }
 
 /// The cached file for one attachment (whether or not it has been downloaded)
-pub fn cache_path(root: &Path, account_id: &str, gmail_id: &str, att: &Attachment) -> PathBuf {
+pub fn cache_path(root: &Path, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> PathBuf {
     root.join(short_hash(account_id))
         .join(short_hash(gmail_id))
         .join(att.idx.to_string())
@@ -388,14 +388,14 @@ mod tests {
     fn cache_paths_keep_the_name_in_a_folder_per_attachment() {
         let root = Path::new("/c");
         let a = Attachment { idx: 2, filename: "../x/Q3 plan.pdf".into(), ..Default::default() };
-        let p = cache_path(root, "acct", "g1", &a);
+        let p = cache_path(root, &"acct".into(), &"g1".into(), &a);
         assert!(p.starts_with(root));
         assert!(p.ends_with("2/Q3 plan.pdf"), "{}", p.display());
         let b = Attachment { idx: 3, ..a.clone() };
-        assert_ne!(cache_path(root, "acct", "g1", &b), p);
-        assert_ne!(cache_path(root, "acct", "g2", &a), p);
+        assert_ne!(cache_path(root, &"acct".into(), &"g1".into(), &b), p);
+        assert_ne!(cache_path(root, &"acct".into(), &"g2".into(), &a), p);
         let unnamed = Attachment { idx: 0, mime_type: "image/png".into(), ..Default::default() };
-        assert!(cache_path(root, "acct", "g1", &unnamed).ends_with("0/image.png"));
+        assert!(cache_path(root, &"acct".into(), &"g1".into(), &unnamed).ends_with("0/image.png"));
     }
 
     #[test]

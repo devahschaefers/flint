@@ -5,7 +5,7 @@
 
 use super::Db;
 use crate::imap::mailboxes::Role;
-use crate::types::Provider;
+use crate::types::{AccountId, MsgIdHeader, Provider, ThreadKey};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -85,7 +85,7 @@ fn copy_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImapCopy> {
 
 const COPY_COLS: &str = "mailbox, uid, msg_key, flags, date, size, announced";
 
-fn insert_copy(c: &Connection, account_id: &str, x: &ImapCopy) -> rusqlite::Result<()> {
+fn insert_copy(c: &Connection, account_id: &AccountId, x: &ImapCopy) -> rusqlite::Result<()> {
     c.prepare_cached(
         "INSERT INTO imap_uids (account_id, mailbox, uid, msg_key, flags, date, size, announced)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -107,21 +107,21 @@ pub struct ImapScanResult {
 }
 
 impl Db {
-    pub fn set_account_provider(&self, account_id: &str, provider: Provider) -> Result<()> {
+    pub fn set_account_provider(&self, account_id: &AccountId, provider: Provider) -> Result<()> {
         self.write(|c| {
             c.execute("UPDATE accounts SET provider = ? WHERE id = ?", params![provider, account_id])?;
             Ok(())
         })
     }
 
-    pub fn account_provider(&self, account_id: &str) -> Result<Option<Provider>> {
+    pub fn account_provider(&self, account_id: &AccountId) -> Result<Option<Provider>> {
         self.read(|c| {
             Ok(c.query_row("SELECT provider FROM accounts WHERE id = ?", [account_id], |r| r.get(0)).optional()?)
         })
     }
 
     /// The account's server settings (JSON, see `crate::imap::ImapConfig`)
-    pub fn set_imap_config(&self, account_id: &str, json: &str) -> Result<()> {
+    pub fn set_imap_config(&self, account_id: &AccountId, json: &str) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "INSERT INTO imap_accounts (account_id, config) VALUES (?, ?)
@@ -132,14 +132,14 @@ impl Db {
         })
     }
 
-    pub fn imap_config(&self, account_id: &str) -> Result<Option<String>> {
+    pub fn imap_config(&self, account_id: &AccountId) -> Result<Option<String>> {
         self.read(|c| {
             Ok(c.query_row("SELECT config FROM imap_accounts WHERE account_id = ?", [account_id], |r| r.get(0))
                 .optional()?)
         })
     }
 
-    pub fn imap_mailboxes(&self, account_id: &str) -> Result<Vec<ImapMailboxRow>> {
+    pub fn imap_mailboxes(&self, account_id: &AccountId) -> Result<Vec<ImapMailboxRow>> {
         self.read(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT name, role, uidvalidity, uidnext, modseq FROM imap_mailboxes WHERE account_id = ? ORDER BY name",
@@ -160,7 +160,7 @@ impl Db {
     }
 
     /// Insert or update a mailbox row (role and sync state)
-    pub fn put_imap_mailbox(&self, account_id: &str, m: &ImapMailboxRow) -> Result<()> {
+    pub fn put_imap_mailbox(&self, account_id: &AccountId, m: &ImapMailboxRow) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "INSERT INTO imap_mailboxes (account_id, name, role, uidvalidity, uidnext, modseq) VALUES (?, ?, ?, ?, ?, ?)
@@ -173,7 +173,7 @@ impl Db {
     }
 
     /// Forget a mailbox that no longer exists, with every copy in it
-    pub fn drop_imap_mailbox(&self, account_id: &str, name: &str) -> Result<()> {
+    pub fn drop_imap_mailbox(&self, account_id: &AccountId, name: &str) -> Result<()> {
         self.write_tx(|tx| {
             tx.execute("DELETE FROM imap_uids WHERE account_id = ? AND mailbox = ?", params![account_id, name])?;
             tx.execute("DELETE FROM imap_mailboxes WHERE account_id = ? AND name = ?", params![account_id, name])?;
@@ -182,7 +182,7 @@ impl Db {
     }
 
     /// uid → (key, flags) for one mailbox
-    pub fn imap_uids_in(&self, account_id: &str, mailbox: &str) -> Result<Vec<(u32, String, u8)>> {
+    pub fn imap_uids_in(&self, account_id: &AccountId, mailbox: &str) -> Result<Vec<(u32, String, u8)>> {
         self.read(|c| {
             let mut stmt =
                 c.prepare_cached("SELECT uid, msg_key, flags FROM imap_uids WHERE account_id = ? AND mailbox = ?")?;
@@ -196,7 +196,7 @@ impl Db {
     }
 
     /// Apply one mailbox scan and record the mailbox's new sync state
-    pub fn apply_imap_scan(&self, account_id: &str, mailbox: &ImapMailboxRow, scan: &ImapScanResult) -> Result<()> {
+    pub fn apply_imap_scan(&self, account_id: &AccountId, mailbox: &ImapMailboxRow, scan: &ImapScanResult) -> Result<()> {
         self.write_tx(|tx| {
             if scan.reset {
                 tx.execute("DELETE FROM imap_uids WHERE account_id = ? AND mailbox = ?", params![account_id, mailbox.name])?;
@@ -232,7 +232,7 @@ impl Db {
         })
     }
 
-    pub fn insert_imap_copies(&self, account_id: &str, copies: &[ImapCopy]) -> Result<()> {
+    pub fn insert_imap_copies(&self, account_id: &AccountId, copies: &[ImapCopy]) -> Result<()> {
         self.write_tx(|tx| {
             for x in copies {
                 insert_copy(tx, account_id, x)?;
@@ -241,7 +241,7 @@ impl Db {
         })
     }
 
-    pub fn remove_imap_copies(&self, account_id: &str, mailbox: &str, uids: &[u32]) -> Result<()> {
+    pub fn remove_imap_copies(&self, account_id: &AccountId, mailbox: &str, uids: &[u32]) -> Result<()> {
         self.write_tx(|tx| {
             let mut del = tx.prepare_cached("DELETE FROM imap_uids WHERE account_id = ? AND mailbox = ? AND uid = ?")?;
             for uid in uids {
@@ -251,7 +251,7 @@ impl Db {
         })
     }
 
-    pub fn set_imap_flags(&self, account_id: &str, mailbox: &str, uids: &[(u32, u8)]) -> Result<()> {
+    pub fn set_imap_flags(&self, account_id: &AccountId, mailbox: &str, uids: &[(u32, u8)]) -> Result<()> {
         self.write_tx(|tx| {
             let mut upd =
                 tx.prepare_cached("UPDATE imap_uids SET flags = ? WHERE account_id = ? AND mailbox = ? AND uid = ?")?;
@@ -263,7 +263,7 @@ impl Db {
     }
 
     /// Every server copy of one message
-    pub fn imap_copies(&self, account_id: &str, key: &str) -> Result<Vec<ImapCopy>> {
+    pub fn imap_copies(&self, account_id: &AccountId, key: &str) -> Result<Vec<ImapCopy>> {
         self.read(|c| {
             let mut stmt = c.prepare_cached(&format!(
                 "SELECT {COPY_COLS} FROM imap_uids WHERE account_id = ? AND msg_key = ? ORDER BY mailbox, uid"
@@ -274,7 +274,7 @@ impl Db {
     }
 
     /// Every copy with its mailbox's role (delta and label input)
-    pub fn imap_all_copies(&self, account_id: &str) -> Result<Vec<ImapCopyRole>> {
+    pub fn imap_all_copies(&self, account_id: &AccountId) -> Result<Vec<ImapCopyRole>> {
         self.read(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT u.msg_key, m.role, u.flags, u.announced FROM imap_uids u
@@ -296,7 +296,7 @@ impl Db {
     }
 
     /// Message keys newest first, keyset-paged on (newest copy date, key)
-    pub fn imap_key_page(&self, account_id: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<(String, i64)>> {
+    pub fn imap_key_page(&self, account_id: &AccountId, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<(String, i64)>> {
         let (d, k) = after.unwrap_or((i64::MAX, ""));
         self.read(|c| {
             let mut stmt = c.prepare_cached(
@@ -311,7 +311,7 @@ impl Db {
         })
     }
 
-    pub fn mark_imap_announced(&self, account_id: &str, keys: &[String]) -> Result<()> {
+    pub fn mark_imap_announced(&self, account_id: &AccountId, keys: &[String]) -> Result<()> {
         self.write_tx(|tx| {
             let mut upd = tx.prepare_cached("UPDATE imap_uids SET announced = 1 WHERE account_id = ? AND msg_key = ?")?;
             for k in keys {
@@ -322,21 +322,21 @@ impl Db {
     }
 
     /// The conversation a message (by Message-ID header) belongs to, if we hold it
-    pub fn thread_of_hdr(&self, account_id: &str, hdr: &str) -> Result<Option<String>> {
+    pub fn thread_of_hdr(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Option<ThreadKey>> {
         self.read(|c| {
             Ok(c.prepare_cached("SELECT thread_id FROM messages WHERE account_id = ? AND message_id_hdr = ?")?
-                .query_row(params![account_id, hdr], |r| r.get::<_, Option<String>>(0))
+                .query_row(params![account_id, hdr], |r| r.get::<_, Option<ThreadKey>>(0))
                 .optional()?
                 .flatten())
         })
     }
 
     /// Gmail ids (message keys) with an outbox action still owed to the server
-    pub fn ids_with_pending_actions(&self, account_id: &str) -> Result<std::collections::HashSet<String>> {
+    pub fn ids_with_pending_actions(&self, account_id: &AccountId) -> Result<std::collections::HashSet<String>> {
         let mut out = std::collections::HashSet::new();
         for op in self.list_ops()? {
-            if let (true, super::OpPayload::Action { gmail_ids, .. }) = (op.account_id == account_id, op.payload) {
-                out.extend(gmail_ids);
+            if let (true, super::OpPayload::Action { gmail_ids, .. }) = (op.account_id == *account_id, op.payload) {
+                out.extend(gmail_ids.into_iter().map(String::from));
             }
         }
         Ok(out)

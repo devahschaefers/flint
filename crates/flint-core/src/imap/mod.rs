@@ -48,7 +48,7 @@ use crate::google::gmail::{
     DraftRef, GResult, GmailApi, GmailError, HistoryPage, IdPage, ListOpts, Profile, SentRef,
 };
 use crate::storage::html_to_text::best_plain_text;
-use crate::types::Attachment;
+use crate::types::{AccountId, Attachment, MsgIdHeader, RemoteId};
 use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding, SectionPath};
 use async_imap::types::{Fetch, Flag};
 use async_trait::async_trait;
@@ -289,7 +289,7 @@ fn path_str(p: &[u32]) -> String {
 
 pub struct ImapClient {
     db: Arc<Db>,
-    account_id: String,
+    account_id: AccountId,
     cfg: ImapConfig,
     password: String,
     pool: Pool,
@@ -303,10 +303,10 @@ pub struct ImapClient {
 }
 
 impl ImapClient {
-    pub fn new(db: Arc<Db>, account_id: &str, cfg: ImapConfig, password: String) -> ImapClient {
+    pub fn new(db: Arc<Db>, account_id: &AccountId, cfg: ImapConfig, password: String) -> ImapClient {
         ImapClient {
             db,
-            account_id: account_id.to_string(),
+            account_id: account_id.clone(),
             cfg,
             password,
             pool: Pool::new(POOL_SIZE),
@@ -371,8 +371,8 @@ impl ImapClient {
     fn thread_id(&self, info: &HeaderInfo) -> String {
         if info.references.is_empty() {
             if let Some(parent) = &info.in_reply_to {
-                if let Ok(Some(t)) = self.db.thread_of_hdr(&self.account_id, parent) {
-                    return t;
+                if let Ok(Some(t)) = self.db.thread_of_hdr(&self.account_id, &MsgIdHeader::from(parent)) {
+                    return t.to_string();
                 }
             }
         }
@@ -821,7 +821,7 @@ impl ImapClient {
     }
 
     fn is_held(&self, key: &str) -> GResult<bool> {
-        self.db.has_message(&self.account_id, key).map_err(db_err)
+        self.db.has_message(&self.account_id, &RemoteId::from(key)).map_err(db_err)
     }
 }
 

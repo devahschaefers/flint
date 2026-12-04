@@ -20,7 +20,7 @@ pub struct ComposerState {
     pub to: Entity<InputState>,
     pub subject: Entity<InputState>,
     pub body: Entity<TextareaState>,
-    pub account_id: String,
+    pub account_id: AccountId,
     pub from_menu: bool,
     to_text: String,
     subject_text: String,

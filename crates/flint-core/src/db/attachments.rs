@@ -5,7 +5,7 @@
 use super::messages::{decode_html_of, strings};
 use super::Db;
 use crate::attachments::mark_inline;
-use crate::types::Attachment;
+use crate::types::{AccountId, Attachment, RemoteId, ThreadKey};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -78,16 +78,16 @@ pub(crate) fn attachments_of(c: &Connection, ids: &[i64]) -> Result<HashMap<i64,
     Ok(out)
 }
 
-fn row_id(c: &Connection, account_id: &str, gmail_id: &str) -> Result<Option<i64>> {
+fn row_id(c: &Connection, account_id: &AccountId, gmail_id: &RemoteId) -> Result<Option<i64>> {
     Ok(c.prepare_cached("SELECT id FROM messages WHERE account_id = ? AND gmail_id = ?")?
-        .query_row([account_id, gmail_id], |r| r.get(0))
+        .query_row((account_id, gmail_id), |r| r.get(0))
         .optional()?)
 }
 
 impl Db {
     /// Record a message's attachments (the background fill, or ids refreshed
     /// for a download). False when no such message is stored.
-    pub fn set_attachments(&self, account_id: &str, gmail_id: &str, list: &[Attachment]) -> Result<bool> {
+    pub fn set_attachments(&self, account_id: &AccountId, gmail_id: &RemoteId, list: &[Attachment]) -> Result<bool> {
         self.write_tx(|tx| {
             let Some(id) = row_id(tx, account_id, gmail_id)? else { return Ok(false) };
             write_attachments(tx, id, list)?;
@@ -97,16 +97,16 @@ impl Db {
 
     /// The server had nothing to say about a message's parts (gone, or not
     /// locatable): count it as having none rather than asking forever
-    pub fn mark_attachments_none(&self, account_id: &str, gmail_id: &str) -> Result<()> {
+    pub fn mark_attachments_none(&self, account_id: &AccountId, gmail_id: &RemoteId) -> Result<()> {
         self.write(|c| {
             c.prepare_cached("UPDATE messages SET att_count = 0 WHERE account_id = ? AND gmail_id = ? AND att_count IS NULL")?
-                .execute([account_id, gmail_id])?;
+                .execute((account_id, gmail_id))?;
             Ok(())
         })
     }
 
     /// One message's attachments, in order
-    pub fn message_attachments(&self, account_id: &str, gmail_id: &str) -> Result<Vec<Attachment>> {
+    pub fn message_attachments(&self, account_id: &AccountId, gmail_id: &RemoteId) -> Result<Vec<Attachment>> {
         self.read(|c| {
             let Some(id) = row_id(c, account_id, gmail_id)? else { return Ok(Vec::new()) };
             Ok(attachments_of(c, &[id])?.remove(&id).unwrap_or_default())
@@ -115,7 +115,7 @@ impl Db {
 
     /// Synced messages with a body whose attachments are not known yet
     /// (mail without a body gets them with it, from the body fill)
-    pub fn count_unknown_attachments(&self, account_id: &str) -> Result<i64> {
+    pub fn count_unknown_attachments(&self, account_id: &AccountId) -> Result<i64> {
         self.read(|c| {
             Ok(c.prepare_cached(
                 "SELECT COUNT(*) FROM messages
@@ -126,7 +126,7 @@ impl Db {
     }
 
     /// Gmail ids of those, newest first
-    pub fn list_unknown_attachment_ids(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
+    pub fn list_unknown_attachment_ids(&self, account_id: &AccountId, limit: usize) -> Result<Vec<String>> {
         self.read(|c| {
             strings(
                 c,
@@ -139,13 +139,13 @@ impl Db {
     }
 
     /// Gmail ids in one conversation whose attachments are not known yet
-    pub fn list_unknown_attachment_ids_in_thread(&self, account_id: &str, thread_key: &str) -> Result<Vec<String>> {
+    pub fn list_unknown_attachment_ids_in_thread(&self, account_id: &AccountId, thread_key: &ThreadKey) -> Result<Vec<String>> {
         self.read(|c| {
             strings(
                 c,
                 "SELECT gmail_id FROM messages
                  WHERE account_id = ? AND thread_key = ? AND att_count IS NULL AND gmail_id IS NOT NULL",
-                [account_id, thread_key],
+                (account_id, thread_key),
             )
         })
     }

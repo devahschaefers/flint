@@ -13,7 +13,7 @@ use crate::google::oauth::TokenSource;
 use crate::storage::html_to_text::best_plain_text;
 use crate::attachments::{guess_inline, mark_inline};
 use crate::imap::parse::is_file_part;
-use crate::types::{Attachment, Category, Folder, Mailbox};
+use crate::types::{Attachment, Category, Folder, Mailbox, MsgIdHeader};
 use async_trait::async_trait;
 use base64::Engine as _;
 use regex::Regex;
@@ -898,7 +898,7 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         .unwrap_or("")
         .split(|c: char| c.is_whitespace())
         .filter(|r| r.starts_with('<'))
-        .map(str::to_string)
+        .map(MsgIdHeader::from)
         .collect();
     let state = labels_to_state(labels);
     // Number(internalDate ?? Date.now()); a non-numeric value is NaN in JS, 0 here
@@ -907,10 +907,10 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         None => now_ms(),
     };
     ParsedMessage {
-        gmail_id: res.id.clone().unwrap_or_default(),
-        thread_id: res.thread_id.clone().unwrap_or_default(),
-        message_id_hdr: header("message-id").map(str::to_string),
-        in_reply_to: header("in-reply-to").map(str::to_string),
+        gmail_id: res.id.as_deref().unwrap_or_default().into(),
+        thread_id: res.thread_id.as_deref().unwrap_or_default().into(),
+        message_id_hdr: header("message-id").map(MsgIdHeader::from),
+        in_reply_to: header("in-reply-to").map(MsgIdHeader::from),
         references,
         from_name: from.name,
         from_addr: from.address,

@@ -5,6 +5,7 @@
 //! SQLite (mailboxes in `to_json`/`cc_json`/`reply_to_json`, op payloads):
 //! those must stay byte-compatible with the rows already in the database.
 
+pub use crate::ids::*;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -244,7 +245,7 @@ impl fmt::Display for Mailbox {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireAccount {
-    pub id: String,
+    pub id: AccountId,
     pub email: String,
     /// Google profile display name
     pub name: String,
@@ -256,14 +257,14 @@ pub struct WireAccount {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireMessage {
-    pub account_id: String,
-    pub gmail_id: Option<String>,
-    pub thread_id: Option<String>,
+    pub account_id: AccountId,
+    pub gmail_id: Option<RemoteId>,
+    pub thread_id: Option<ThreadKey>,
     /// Gmail's thread id, or the Message-ID for local mail; unique per account
-    pub thread_key: String,
-    pub message_id_hdr: Option<String>,
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub thread_key: ThreadKey,
+    pub message_id_hdr: Option<MsgIdHeader>,
+    pub in_reply_to: Option<MsgIdHeader>,
+    pub references: Vec<MsgIdHeader>,
     pub from: Mailbox,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
@@ -361,12 +362,6 @@ impl Attachment {
 
 // ---------- thread lists ----------
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ThreadRef {
-    pub account_id: String,
-    pub thread_key: String,
-}
-
 /// Which conversations a list shows (Gmail semantics: a thread is in a folder
 /// when any of its messages is).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -387,14 +382,14 @@ pub enum ThreadListView {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ThreadCursor {
     pub latest_date_ms: i64,
-    pub account_id: String,
-    pub thread_key: String,
+    pub account_id: AccountId,
+    pub thread_key: ThreadKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ThreadQuery {
     /// None = every account merged by date
-    pub account_id: Option<String>,
+    pub account_id: Option<AccountId>,
     pub view: ThreadListView,
     pub cursor: Option<ThreadCursor>,
     pub limit: usize,
@@ -457,8 +452,8 @@ pub struct ThreadLatest {
 /// What a list row needs, computed in SQL over the thread's messages
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireThread {
-    pub account_id: String,
-    pub thread_key: String,
+    pub account_id: AccountId,
+    pub thread_key: ThreadKey,
     /// Subject of the newest message (reply prefixes not stripped)
     pub subject: String,
     pub latest_date_ms: i64,
@@ -526,7 +521,7 @@ pub enum ThreadAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchMatch {
-    pub message_id_hdr: Option<String>,
+    pub message_id_hdr: Option<MsgIdHeader>,
     pub subject: String,
     pub snippet: String,
     pub rank: f64,
@@ -548,7 +543,7 @@ pub struct WireContact {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadCount {
-    pub account_id: String,
+    pub account_id: AccountId,
     pub inbox_unread: u32,
 }
 
@@ -557,9 +552,9 @@ pub struct UnreadCount {
 /// A locally-authored message: what the UI hands the engine for drafts and sends
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LocalMessageInput {
-    pub account_id: String,
+    pub account_id: AccountId,
     /// Existing local row to update; None for new mail
-    pub message_id_hdr: Option<String>,
+    pub message_id_hdr: Option<MsgIdHeader>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
     pub subject: String,
@@ -568,10 +563,10 @@ pub struct LocalMessageInput {
     /// text/html part, when composed rich
     pub html: Option<String>,
     /// Parent Message-ID header, for reply threading
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub in_reply_to: Option<MsgIdHeader>,
+    pub references: Vec<MsgIdHeader>,
     /// Gmail conversation to append to (replies)
-    pub thread_id: Option<String>,
+    pub thread_id: Option<ThreadKey>,
     pub category: Option<Category>,
 }
 
@@ -592,8 +587,8 @@ text_enum!(OpState, fallback = OpState::Pending, {
 /// An outbox op that has hit trouble, as the UI's banner counts it
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireOp {
-    pub id: i64,
-    pub account_id: String,
+    pub id: OpId,
+    pub account_id: AccountId,
     pub kind: OpKind,
     pub state: OpState,
     pub last_error: Option<String>,
@@ -601,7 +596,7 @@ pub struct WireOp {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncStatus {
-    pub account_id: String,
+    pub account_id: AccountId,
     pub email: String,
     pub message_count: u32,
     pub backfill_done: bool,
@@ -613,8 +608,8 @@ pub struct SyncStatus {
 /// reader will open it
 #[derive(Debug, Clone)]
 pub struct PrefetchCandidate {
-    pub account_id: String,
-    pub thread_key: String,
+    pub account_id: AccountId,
+    pub thread_key: ThreadKey,
     pub date_ms: i64,
     pub seen: bool,
     pub flagged: bool,

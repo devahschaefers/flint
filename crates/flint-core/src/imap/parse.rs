@@ -18,7 +18,7 @@
 
 use crate::db::{BodyState, ParsedMessage};
 use crate::storage::html_to_text::best_plain_text;
-use crate::types::{Category, Mailbox};
+use crate::types::{Category, Mailbox, MsgIdHeader};
 use mail_parser::{Message, MessageParser, MessagePart, PartKind};
 use sha2::{Digest, Sha256};
 
@@ -299,11 +299,11 @@ pub fn to_parsed(info: &HeaderInfo, bodies: Option<Bodies>, env: &Envelope) -> P
         None => (BodyState::Missing, String::new(), None, false),
     };
     ParsedMessage {
-        gmail_id: env.key.clone(),
-        thread_id: env.thread_id.clone(),
-        message_id_hdr: info.message_id.clone(),
-        in_reply_to: info.in_reply_to.clone(),
-        references: info.references.clone(),
+        gmail_id: env.key.as_str().into(),
+        thread_id: env.thread_id.as_str().into(),
+        message_id_hdr: info.message_id.as_deref().map(MsgIdHeader::from),
+        in_reply_to: info.in_reply_to.as_deref().map(MsgIdHeader::from),
+        references: info.references.iter().map(MsgIdHeader::from).collect(),
         from_name: from.name,
         from_addr: from.address,
         to: info.to.clone(),

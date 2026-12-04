@@ -6,7 +6,8 @@ use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, 
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
 use crate::types::{
-    text_enum, Attachment, Category, Folder, LocalMessageInput, MailAction, Mailbox, MessageState, PrefetchCandidate,
+    text_enum, AccountId, Attachment, Category, DraftId, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
+    MessageState, MsgIdHeader, PrefetchCandidate, RemoteId, ThreadKey,
     SenderReads, WireMessage,
 };
 use anyhow::Result;
@@ -31,11 +32,11 @@ text_enum!(BodyState, fallback = BodyState::Full, {
 /// minus accountId, which `upsert_messages` takes separately)
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedMessage {
-    pub gmail_id: String,
-    pub thread_id: String,
-    pub message_id_hdr: Option<String>,
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub gmail_id: RemoteId,
+    pub thread_id: ThreadKey,
+    pub message_id_hdr: Option<MsgIdHeader>,
+    pub in_reply_to: Option<MsgIdHeader>,
+    pub references: Vec<MsgIdHeader>,
     pub from_name: Option<String>,
     pub from_addr: String,
     pub to: Vec<Mailbox>,
@@ -69,9 +70,9 @@ pub struct LabelState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
     /// messages.id (the FTS rowid)
-    pub message_id: i64,
-    pub thread_id: Option<String>,
-    pub account_id: String,
+    pub message_id: MessageId,
+    pub thread_id: Option<ThreadKey>,
+    pub account_id: AccountId,
     /// bm25 score: lower is better
     pub rank: f64,
 }
@@ -88,13 +89,13 @@ pub struct CompactBatch {
 /// A local message row: what the outbox needs to build and send it
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMessage {
-    pub account_id: String,
-    pub message_id_hdr: String,
-    pub gmail_id: Option<String>,
-    pub gmail_draft_id: Option<String>,
-    pub thread_id: Option<String>,
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub account_id: AccountId,
+    pub message_id_hdr: MsgIdHeader,
+    pub gmail_id: Option<RemoteId>,
+    pub gmail_draft_id: Option<DraftId>,
+    pub thread_id: Option<ThreadKey>,
+    pub in_reply_to: Option<MsgIdHeader>,
+    pub references: Vec<MsgIdHeader>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
     pub subject: String,
@@ -112,9 +113,9 @@ pub struct LocalPatch {
     pub folder: Option<Folder>,
     pub send_after: Option<Option<i64>>,
     pub send_error: Option<Option<String>>,
-    pub gmail_id: Option<Option<String>>,
-    pub gmail_draft_id: Option<Option<String>>,
-    pub thread_id: Option<Option<String>>,
+    pub gmail_id: Option<Option<RemoteId>>,
+    pub gmail_draft_id: Option<Option<DraftId>>,
+    pub thread_id: Option<Option<ThreadKey>>,
 }
 
 /// Sync writes (db.ts UPSERT_SQL, unchanged)
@@ -183,7 +184,7 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
             && f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
 }
 
-fn upsert_one(c: &Connection, account_id: &str, r: &ParsedMessage, hdr: Option<&str>) -> rusqlite::Result<i64> {
+fn upsert_one(c: &Connection, account_id: &AccountId, r: &ParsedMessage, hdr: Option<&str>) -> rusqlite::Result<i64> {
     let missing = r.body_state == BodyState::Missing;
     let body_text = encode_body(Some(if missing { "" } else { &r.body_text }));
     let body_html = encode_body(if missing { None } else { r.body_html.as_deref() });
@@ -246,14 +247,14 @@ send_after, send_error, att_count";
 
 /// A messages row as read (bodies still encoded)
 pub(crate) struct MessageRow {
-    id: i64,
-    account_id: String,
-    gmail_id: Option<String>,
-    gmail_draft_id: Option<String>,
-    thread_id: Option<String>,
-    thread_key: Option<String>,
-    message_id_hdr: Option<String>,
-    in_reply_to: Option<String>,
+    id: MessageId,
+    account_id: AccountId,
+    gmail_id: Option<RemoteId>,
+    gmail_draft_id: Option<DraftId>,
+    thread_id: Option<ThreadKey>,
+    thread_key: Option<ThreadKey>,
+    message_id_hdr: Option<MsgIdHeader>,
+    in_reply_to: Option<MsgIdHeader>,
     refs: String,
     from_name: Option<String>,
     from_addr: String,
@@ -325,8 +326,8 @@ impl MessageRow {
         let thread_key = self
             .thread_key
             .clone()
-            .or_else(|| self.message_id_hdr.clone())
-            .unwrap_or_else(|| format!("row:{}", self.gmail_id.as_deref().unwrap_or("null")));
+            .or_else(|| self.message_id_hdr.as_ref().map(MsgIdHeader::as_thread_key))
+            .unwrap_or_else(|| ThreadKey::from(format!("row:{}", self.gmail_id.as_deref().unwrap_or("null"))));
         WireMessage {
             body_text: decode_or_log(self.body_text.as_ref(), &self.body_codec).unwrap_or_default(),
             body_html: decode_or_log(self.body_html.as_ref(), &self.body_codec),
@@ -390,12 +391,12 @@ fn query_messages(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> R
 
 /// Rows as the UI sees them, attachments included
 fn into_wire_with_attachments(c: &Connection, rows: Vec<MessageRow>) -> Result<Vec<WireMessage>> {
-    let ids: Vec<i64> = rows.iter().filter(|r| r.att_count.is_some()).map(|r| r.id).collect();
+    let ids: Vec<i64> = rows.iter().filter(|r| r.att_count.is_some()).map(|r| r.id.get()).collect();
     let mut atts = super::attachments::attachments_of(c, &ids)?;
     Ok(rows
         .into_iter()
         .map(|r| {
-            let id = r.id;
+            let id = r.id.get();
             let mut w = r.into_wire();
             w.attachments = atts.remove(&id).unwrap_or_default();
             w
@@ -457,7 +458,7 @@ impl Db {
     /// Sync writes. A local row (queued/sent/draft) keyed by Message-ID is
     /// adopted rather than twinned; a known gmail_id refreshes labels and
     /// fills bodies into a metadata-only row.
-    pub fn upsert_messages(&self, account_id: &str, records: &[ParsedMessage]) -> Result<()> {
+    pub fn upsert_messages(&self, account_id: &AccountId, records: &[ParsedMessage]) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }
@@ -486,10 +487,10 @@ impl Db {
         })
     }
 
-    pub fn delete_message(&self, account_id: &str, gmail_id: &str) -> Result<()> {
+    pub fn delete_message(&self, account_id: &AccountId, gmail_id: &RemoteId) -> Result<()> {
         self.write_tx(|tx| {
             let id: Option<i64> = tx
-                .query_row("SELECT id FROM messages WHERE account_id = ? AND gmail_id = ?", [account_id, gmail_id], |r| r.get(0))
+                .query_row("SELECT id FROM messages WHERE account_id = ? AND gmail_id = ?", (account_id, gmail_id), |r| r.get(0))
                 .optional()?;
             if let Some(id) = id {
                 unindex_row(tx, id)?;
@@ -503,7 +504,7 @@ impl Db {
 
     /// Full-text search over subject + body, best match first (bm25, subject
     /// weighted 5× body). FTS syntax in the input is searched for, never interpreted.
-    pub fn search_messages(&self, query: &str, account_id: Option<&str>, limit: Option<usize>) -> Result<Vec<SearchHit>> {
+    pub fn search_messages(&self, query: &str, account_id: Option<&AccountId>, limit: Option<usize>) -> Result<Vec<SearchHit>> {
         let Some(m) = build_match_expression(query) else { return Ok(Vec::new()) };
         let limit = limit.unwrap_or(100).clamp(1, 10_000) as i64;
         let res = self.read(|c| {
@@ -637,7 +638,7 @@ impl Db {
 
     /// Per (account, lowercased sender): mail received since `since_ms`
     /// (outside sent and drafts) and how much of it was read
-    pub fn sender_reads(&self, since_ms: i64) -> Result<HashMap<(String, String), SenderReads>> {
+    pub fn sender_reads(&self, since_ms: i64) -> Result<HashMap<(AccountId, String), SenderReads>> {
         self.read(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT account_id, lower(from_addr), COUNT(*), SUM(seen) FROM messages
@@ -653,12 +654,12 @@ impl Db {
 
     // ---------- missing bodies ----------
 
-    pub fn count_missing_bodies(&self, account_id: &str) -> Result<i64> {
+    pub fn count_missing_bodies(&self, account_id: &AccountId) -> Result<i64> {
         self.read(|c| count(c, "SELECT COUNT(*) FROM messages WHERE account_id = ? AND body_state = 'missing'", [account_id]))
     }
 
     /// Gmail ids of metadata-only rows, newest first
-    pub fn list_missing_body_ids(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
+    pub fn list_missing_body_ids(&self, account_id: &AccountId, limit: usize) -> Result<Vec<String>> {
         self.read(|c| {
             strings(
                 c,
@@ -671,19 +672,19 @@ impl Db {
     }
 
     /// Gmail ids of metadata-only rows in one conversation
-    pub fn list_missing_body_ids_in_thread(&self, account_id: &str, thread_key: &str) -> Result<Vec<String>> {
+    pub fn list_missing_body_ids_in_thread(&self, account_id: &AccountId, thread_key: &ThreadKey) -> Result<Vec<String>> {
         self.read(|c| {
             strings(
                 c,
                 "SELECT gmail_id FROM messages
                  WHERE account_id = ? AND thread_key = ? AND body_state = 'missing' AND gmail_id IS NOT NULL",
-                [account_id, thread_key],
+                (account_id, thread_key),
             )
         })
     }
 
     /// Apply a label-state change from history sync (folder + flags only)
-    pub fn update_message_state(&self, account_id: &str, gmail_id: &str, s: LabelState) -> Result<()> {
+    pub fn update_message_state(&self, account_id: &AccountId, gmail_id: &RemoteId, s: LabelState) -> Result<()> {
         self.write(|c| {
             c.prepare_cached(
                 "UPDATE messages SET folder = ?, seen = ?, flagged = ?, important = ? WHERE account_id = ? AND gmail_id = ?",
@@ -693,17 +694,17 @@ impl Db {
         })
     }
 
-    pub fn has_message(&self, account_id: &str, gmail_id: &str) -> Result<bool> {
+    pub fn has_message(&self, account_id: &AccountId, gmail_id: &RemoteId) -> Result<bool> {
         self.read(|c| {
             Ok(c.prepare_cached("SELECT 1 FROM messages WHERE account_id = ? AND gmail_id = ?")?
-                .query_row([account_id, gmail_id], |_| Ok(()))
+                .query_row((account_id, gmail_id), |_| Ok(()))
                 .optional()?
                 .is_some())
         })
     }
 
     /// Every Gmail id we hold for an account (synced rows only)
-    pub fn list_gmail_ids(&self, account_id: &str) -> Result<Vec<String>> {
+    pub fn list_gmail_ids(&self, account_id: &AccountId) -> Result<Vec<String>> {
         self.read(|c| {
             strings(
                 c,
@@ -714,7 +715,7 @@ impl Db {
     }
 
     /// Label-derived state for every synced message (reconciliation input)
-    pub fn list_label_state(&self, account_id: &str) -> Result<Vec<(String, LabelState)>> {
+    pub fn list_label_state(&self, account_id: &AccountId) -> Result<Vec<(String, LabelState)>> {
         self.read(|c| {
             let mut stmt = c.prepare_cached(
                 "SELECT gmail_id, folder, seen, flagged, important FROM messages WHERE account_id = ? AND gmail_id IS NOT NULL AND state = 'synced'",
@@ -766,23 +767,23 @@ impl Db {
         })
     }
 
-    pub fn get_message_wire(&self, account_id: &str, gmail_id: &str) -> Result<Option<WireMessage>> {
+    pub fn get_message_wire(&self, account_id: &AccountId, gmail_id: &RemoteId) -> Result<Option<WireMessage>> {
         self.read(|c| {
-            let rows = query_messages(c, "WHERE account_id = ? AND gmail_id = ?", [account_id, gmail_id])?;
+            let rows = query_messages(c, "WHERE account_id = ? AND gmail_id = ?", (account_id, gmail_id))?;
             Ok(into_wire_with_attachments(c, rows)?.into_iter().next())
         })
     }
 
     /// Every message in a conversation, oldest first, with its attachments
-    pub fn query_thread(&self, account_id: &str, thread_key: &str) -> Result<Vec<WireMessage>> {
+    pub fn query_thread(&self, account_id: &AccountId, thread_key: &ThreadKey) -> Result<Vec<WireMessage>> {
         self.read(|c| {
-            let rows = query_messages(c, "WHERE account_id = ? AND thread_key = ? ORDER BY date, id", [account_id, thread_key])?;
+            let rows = query_messages(c, "WHERE account_id = ? AND thread_key = ? ORDER BY date, id", (account_id, thread_key))?;
             into_wire_with_attachments(c, rows)
         })
     }
 
     /// Drafts, newest first (shown as individual messages)
-    pub fn list_draft_messages(&self, account_id: Option<&str>) -> Result<Vec<WireMessage>> {
+    pub fn list_draft_messages(&self, account_id: Option<&AccountId>) -> Result<Vec<WireMessage>> {
         self.read(|c| {
             Ok(query_messages(
                 c,
@@ -797,9 +798,9 @@ impl Db {
     }
 
     /// One message by its Message-ID header
-    pub fn get_message_wire_by_hdr(&self, account_id: &str, hdr: &str) -> Result<Option<WireMessage>> {
+    pub fn get_message_wire_by_hdr(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Option<WireMessage>> {
         self.read(|c| {
-            Ok(query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", [account_id, hdr])?
+            Ok(query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", (account_id, hdr))?
                 .into_iter()
                 .next()
                 .map(MessageRow::into_wire))
@@ -807,7 +808,7 @@ impl Db {
     }
 
     /// Optimistic local mirror of a Gmail label action (remote writeback follows)
-    pub fn apply_local_action(&self, account_id: &str, gmail_ids: &[String], action: MailAction, value: Option<bool>) -> Result<()> {
+    pub fn apply_local_action(&self, account_id: &AccountId, gmail_ids: &[RemoteId], action: MailAction, value: Option<bool>) -> Result<()> {
         let sql = match action {
             MailAction::Seen => "UPDATE messages SET seen = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
             MailAction::Flagged => "UPDATE messages SET flagged = ?3 WHERE account_id = ?1 AND gmail_id = ?2",
@@ -836,15 +837,15 @@ impl Db {
         })
     }
 
-    pub fn count_messages(&self, account_id: &str) -> Result<u32> {
+    pub fn count_messages(&self, account_id: &AccountId) -> Result<u32> {
         self.read(|c| Ok(c.prepare_cached("SELECT COUNT(*) FROM messages WHERE account_id = ?")?.query_row([account_id], |r| r.get(0))?))
     }
 
     // ---------- locally-authored messages ----------
 
-    pub fn get_local_message(&self, account_id: &str, hdr: &str) -> Result<Option<LocalMessage>> {
+    pub fn get_local_message(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Option<LocalMessage>> {
         self.read(|c| {
-            Ok(query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", [account_id, hdr])?
+            Ok(query_messages(c, "WHERE account_id = ? AND message_id_hdr = ?", (account_id, hdr))?
                 .into_iter()
                 .next()
                 .map(MessageRow::into_local))
@@ -856,7 +857,7 @@ impl Db {
     pub fn put_local_message(
         &self,
         input: &LocalMessageInput,
-        hdr: &str,
+        hdr: &MsgIdHeader,
         from: &Mailbox,
         state: MessageState,
         folder: Folder,
@@ -926,10 +927,10 @@ impl Db {
         })
     }
 
-    pub fn delete_local_message(&self, account_id: &str, hdr: &str) -> Result<()> {
+    pub fn delete_local_message(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         self.write_tx(|tx| {
             let id: Option<i64> = tx
-                .query_row("SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?", [account_id, hdr], |r| r.get(0))
+                .query_row("SELECT id FROM messages WHERE account_id = ? AND message_id_hdr = ?", (account_id, hdr), |r| r.get(0))
                 .optional()?;
             if let Some(id) = id {
                 unindex_row(tx, id)?;
@@ -939,11 +940,13 @@ impl Db {
         })
     }
 
-    pub fn set_local_state(&self, account_id: &str, hdr: &str, patch: &LocalPatch) -> Result<()> {
+    pub fn set_local_state(&self, account_id: &AccountId, hdr: &MsgIdHeader, patch: &LocalPatch) -> Result<()> {
         use rusqlite::types::Value;
         let mut sets: Vec<&str> = Vec::new();
         let mut vals: Vec<Value> = Vec::new();
-        let opt = |v: &Option<String>| v.clone().map(Value::Text).unwrap_or(Value::Null);
+        fn opt<T: AsRef<str>>(v: &Option<T>) -> Value {
+            v.as_ref().map(|s| Value::Text(s.as_ref().to_owned())).unwrap_or(Value::Null)
+        }
         if let Some(s) = patch.state {
             sets.push("state = ?");
             vals.push(Value::Text(s.as_str().into()));
@@ -975,8 +978,8 @@ impl Db {
         if sets.is_empty() {
             return Ok(());
         }
-        vals.push(Value::Text(account_id.into()));
-        vals.push(Value::Text(hdr.into()));
+        vals.push(Value::Text(account_id.to_string()));
+        vals.push(Value::Text(hdr.to_string()));
         self.write(|c| {
             c.execute(
                 &format!("UPDATE messages SET {} WHERE account_id = ? AND message_id_hdr = ?", sets.join(", ")),
@@ -987,7 +990,7 @@ impl Db {
     }
 
     /// \Answered on the parent of one of our replies (Gmail never reports it)
-    pub fn set_answered(&self, account_id: &str, parent_hdr: &str, answered: bool) -> Result<()> {
+    pub fn set_answered(&self, account_id: &AccountId, parent_hdr: &MsgIdHeader, answered: bool) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "UPDATE messages SET answered = ? WHERE account_id = ? AND message_id_hdr = ?",
@@ -998,13 +1001,13 @@ impl Db {
     }
 
     /// Does any of our outgoing mail (other than `except`) still reply to this parent?
-    pub fn has_own_reply(&self, account_id: &str, parent_hdr: &str, own_address: &str, except: &str) -> Result<bool> {
+    pub fn has_own_reply(&self, account_id: &AccountId, parent_hdr: &MsgIdHeader, own_address: &str, except: &MsgIdHeader) -> Result<bool> {
         self.read(|c| {
             Ok(c.query_row(
                 "SELECT 1 FROM messages
                  WHERE account_id = ? AND in_reply_to = ? AND LOWER(from_addr) = LOWER(?)
                    AND message_id_hdr != ? LIMIT 1",
-                [account_id, parent_hdr, own_address, except],
+                rusqlite::params![account_id, parent_hdr, own_address, except],
                 |_| Ok(()),
             )
             .optional()?

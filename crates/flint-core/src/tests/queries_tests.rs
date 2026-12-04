@@ -24,11 +24,11 @@ fn inbox() -> ThreadListView {
 }
 
 fn q(account: Option<&str>, view: ThreadListView) -> ThreadQuery {
-    ThreadQuery { account_id: account.map(str::to_string), view, cursor: None, limit: 50 }
+    ThreadQuery { account_id: account.map(AccountId::from), view, cursor: None, limit: 50 }
 }
 
 fn keys(p: &ThreadPage) -> Vec<String> {
-    p.threads.iter().map(|t| t.thread_key.clone()).collect()
+    p.threads.iter().map(|t| t.thread_key.to_string()).collect()
 }
 
 fn sorted(mut v: Vec<String>) -> Vec<String> {
@@ -41,7 +41,7 @@ fn groups_messages_into_conversations_with_the_newest_on_top() {
     let t = setup();
     let db = t.db();
     db.upsert_messages(
-        A,
+        &A.into(),
         &[
             ParsedMessage { date_ms: 1000, seen: true, subject: "Hello".into(), ..msg("m1", "T1") },
             ParsedMessage {
@@ -74,7 +74,7 @@ fn counterpart_skips_own_addresses_and_is_none_on_a_pure_sent_thread() {
     let t = setup();
     let db = t.db();
     db.upsert_messages(
-        A,
+        &A.into(),
         &[
             ParsedMessage { date_ms: 1000, from_addr: "friend@x.com".into(), from_name: Some("Friend".into()), ..msg("s1", "T1") },
             ParsedMessage { date_ms: 2000, from_addr: ME.into(), from_name: Some("Me".into()), folder: Folder::Sent, ..msg("s2", "T1") },
@@ -103,7 +103,7 @@ fn inbox_hides_fully_archived_threads_unless_asked() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage { folder: Folder::Archive, ..msg("a1", "T1") },
                 msg("a2", "T2"),
@@ -126,7 +126,7 @@ fn smart_inbox_splits_into_category_groups_and_important_threads() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage { category: Category::People, ..msg("c1", "T1") },
                 ParsedMessage { category: Category::Notifications, ..msg("c2", "T2") },
@@ -156,7 +156,7 @@ fn pins_and_folders() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage { flagged: true, ..msg("p1", "T1") },
                 ParsedMessage { flagged: true, folder: Folder::Trash, ..msg("p2", "T2") },
@@ -174,7 +174,7 @@ fn pages_with_a_keyset_cursor_without_gaps_or_repeats() {
     let t = setup();
     let msgs: Vec<ParsedMessage> =
         (0..7).map(|i| ParsedMessage { date_ms: 1000 + (i % 3) * 10, ..msg(&format!("k{i}"), &format!("T{i}")) }).collect();
-    t.db().upsert_messages(A, &msgs).unwrap();
+    t.db().upsert_messages(&A.into(), &msgs).unwrap();
     let mut seen: Vec<String> = Vec::new();
     let mut cursor = None;
     for _ in 0..10 {
@@ -197,10 +197,10 @@ fn pages_with_a_keyset_cursor_without_gaps_or_repeats() {
 fn merges_accounts_by_date_when_no_account_is_given() {
     let t = setup();
     create_account(t.db(), B, "b@example.com");
-    t.db().upsert_messages(A, &[ParsedMessage { date_ms: 1, ..msg("x1", "T1") }]).unwrap();
-    t.db().upsert_messages(B, &[ParsedMessage { date_ms: 2, ..msg("y1", "T1") }]).unwrap();
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { date_ms: 1, ..msg("x1", "T1") }]).unwrap();
+    t.db().upsert_messages(&B.into(), &[ParsedMessage { date_ms: 2, ..msg("y1", "T1") }]).unwrap();
     let page = t.store.list_threads(&q(None, inbox())).unwrap();
-    let got: Vec<(String, String)> = page.threads.iter().map(|t| (t.account_id.clone(), t.thread_key.clone())).collect();
+    let got: Vec<(AccountId, ThreadKey)> = page.threads.iter().map(|t| (t.account_id.clone(), t.thread_key.clone())).collect();
     assert_eq!(got, vec![(B.into(), "T1".into()), (A.into(), "T1".into())]);
 }
 
@@ -215,13 +215,13 @@ fn local_mail_without_a_gmail_thread_is_keyed_by_message_id() {
         text: "body".into(),
         ..Default::default()
     };
-    db.put_local_message(&li, "<local@flint.local>", &mbox(Some("Me"), ME), MessageState::Queued, Folder::Sent, Some(T0))
+    db.put_local_message(&li, &"<local@flint.local>".into(), &mbox(Some("Me"), ME), MessageState::Queued, Folder::Sent, Some(T0))
         .unwrap();
     let page = t.store.list_threads(&q(Some(A), ThreadListView::Folder(Folder::Sent))).unwrap();
     assert_eq!(page.threads[0].thread_key, "<local@flint.local>");
     assert_eq!(page.threads[0].count, 1);
     assert_eq!(page.threads[0].latest.state, MessageState::Queued);
-    assert_eq!(db.query_thread(A, "<local@flint.local>").unwrap().len(), 1);
+    assert_eq!(db.query_thread(&A.into(), &"<local@flint.local>".into()).unwrap().len(), 1);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn inbox_overview_buckets_by_category_with_per_address_chips() {
     };
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 n("o1", "T1", 3, "news@a.com", "A News", false),
                 n("o2", "T2", 2, "news@a.com", "A News", true),
@@ -252,7 +252,7 @@ fn inbox_overview_buckets_by_category_with_per_address_chips() {
             ],
         )
         .unwrap();
-    let ov = t.store.inbox_overview(Some(A), false).unwrap();
+    let ov = t.store.inbox_overview(Some(&A.into()), false).unwrap();
     assert_eq!(ov.groups.iter().map(|g| g.category).collect::<Vec<_>>(), vec![Category::Notifications, Category::People]);
     let notif = &ov.groups[0];
     assert_eq!((notif.count, notif.unread), (3, 1));
@@ -271,7 +271,7 @@ fn search_returns_one_result_per_conversation_best_first() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage { subject: "Invoice for October".into(), body_text: "please find attached".into(), ..msg("f1", "T1") },
                 ParsedMessage {
@@ -285,14 +285,14 @@ fn search_returns_one_result_per_conversation_best_first() {
             ],
         )
         .unwrap();
-    let hits = t.store.search_threads("invoice", Some(A), 50).unwrap();
+    let hits = t.store.search_threads("invoice", Some(&A.into()), 50).unwrap();
     assert_eq!(hits.iter().map(|h| h.thread.thread_key.clone()).collect::<Vec<_>>(), strings(&["T1", "T2"]));
     assert!(hits[0].matched.subject.contains("Invoice"));
     assert_eq!(hits[0].thread.count, 2);
-    let nothing = t.store.search_threads("\"nothing here\"", Some(A), 50).unwrap();
+    let nothing = t.store.search_threads("\"nothing here\"", Some(&A.into()), 50).unwrap();
     assert_eq!(nothing.iter().map(|h| h.thread.thread_key.clone()).collect::<Vec<_>>(), strings(&["T3"]));
-    assert!(t.store.search_threads("   ", Some(A), 50).unwrap().is_empty());
-    assert!(t.store.search_threads("zzz-not-there", Some(A), 50).unwrap().is_empty());
+    assert!(t.store.search_threads("   ", Some(&A.into()), 50).unwrap().is_empty());
+    assert!(t.store.search_threads("zzz-not-there", Some(&A.into()), 50).unwrap().is_empty());
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn contacts_are_named_senders_then_recipients_without_own_addresses() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage {
                     from_addr: "Ann@x.com".into(),
@@ -320,7 +320,7 @@ fn contacts_are_named_senders_then_recipients_without_own_addresses() {
             ],
         )
         .unwrap();
-    let contacts = t.store.list_contacts(Some(A)).unwrap();
+    let contacts = t.store.list_contacts(Some(&A.into())).unwrap();
     assert_eq!(sorted(contacts.iter().map(|c| c.address.clone()).collect()), strings(&["ann@x.com", "bob@x.com"]));
     assert!(contacts.iter().find(|c| c.address == "ann@x.com").unwrap().name.starts_with("Ann"));
 }
@@ -329,8 +329,8 @@ fn contacts_are_named_senders_then_recipients_without_own_addresses() {
 fn counts_unread_inbox_messages_per_account() {
     let t = setup();
     create_account(t.db(), B, "b@example.com");
-    t.db().upsert_messages(A, &[msg("u1", "T1"), ParsedMessage { folder: Folder::Archive, ..msg("u2", "T2") }]).unwrap();
-    t.db().upsert_messages(B, &[msg("u3", "T3")]).unwrap();
+    t.db().upsert_messages(&A.into(), &[msg("u1", "T1"), ParsedMessage { folder: Folder::Archive, ..msg("u2", "T2") }]).unwrap();
+    t.db().upsert_messages(&B.into(), &[msg("u3", "T3")]).unwrap();
     let mut counts = t.store.unread_counts().unwrap();
     counts.sort_by(|a, b| a.account_id.cmp(&b.account_id));
     assert_eq!(
@@ -344,7 +344,7 @@ fn tref(key: &str) -> ThreadRef {
 }
 
 fn ra(action: MailAction, value: Option<bool>, ids: &[&str]) -> ResolvedAction {
-    ResolvedAction { action, value, gmail_ids: strings(ids) }
+    ResolvedAction { action, value, gmail_ids: texts(ids) }
 }
 
 #[test]
@@ -352,12 +352,12 @@ fn toggle_archive_archives_the_inbox_or_restores_the_archive() {
     let t = setup();
     let db = t.db();
     db.upsert_messages(
-        A,
+        &A.into(),
         &[msg("r1", "T1"), ParsedMessage { folder: Folder::Archive, ..msg("r2", "T1") }, ParsedMessage { folder: Folder::Sent, ..msg("r3", "T1") }],
     )
     .unwrap();
     assert_eq!(db.resolve_thread_action(&tref("T1"), ThreadAction::ToggleArchive).unwrap(), vec![ra(MailAction::Archive, None, &["r1"])]);
-    db.apply_local_action(A, &strings(&["r1"]), MailAction::Archive, None).unwrap();
+    db.apply_local_action(&A.into(), &texts(&["r1"]), MailAction::Archive, None).unwrap();
     assert_eq!(
         db.resolve_thread_action(&tref("T1"), ThreadAction::ToggleArchive).unwrap(),
         vec![ra(MailAction::Unarchive, None, &["r1", "r2"])]
@@ -368,13 +368,13 @@ fn toggle_archive_archives_the_inbox_or_restores_the_archive() {
 fn flag_and_seen_toggles_look_at_the_whole_conversation() {
     let t = setup();
     let db = t.db();
-    db.upsert_messages(A, &[ParsedMessage { seen: true, ..msg("r1", "T1") }, ParsedMessage { flagged: true, ..msg("r2", "T1") }])
+    db.upsert_messages(&A.into(), &[ParsedMessage { seen: true, ..msg("r1", "T1") }, ParsedMessage { flagged: true, ..msg("r2", "T1") }])
         .unwrap();
     let r = |a| db.resolve_thread_action(&tref("T1"), a).unwrap();
     assert_eq!(r(ThreadAction::ToggleFlagged), vec![ra(MailAction::Flagged, Some(false), &["r1", "r2"])]);
     assert_eq!(r(ThreadAction::ToggleSeen), vec![ra(MailAction::Seen, Some(true), &["r1", "r2"])]);
     assert_eq!(r(ThreadAction::MarkSeen), vec![ra(MailAction::Seen, Some(true), &["r2"])]);
-    db.apply_local_action(A, &strings(&["r2"]), MailAction::Seen, Some(true)).unwrap();
+    db.apply_local_action(&A.into(), &texts(&["r2"]), MailAction::Seen, Some(true)).unwrap();
     assert_eq!(r(ThreadAction::MarkSeen), vec![]);
 }
 
@@ -383,7 +383,7 @@ fn moves_skip_sent_and_drafts_and_ignore_unknown_threads() {
     let t = setup();
     let db = t.db();
     db.upsert_messages(
-        A,
+        &A.into(),
         &[msg("r1", "T1"), ParsedMessage { folder: Folder::Sent, ..msg("r2", "T1") }, ParsedMessage { folder: Folder::Drafts, ..msg("r3", "T1") }],
     )
     .unwrap();
@@ -395,7 +395,7 @@ fn moves_skip_sent_and_drafts_and_ignore_unknown_threads() {
 fn thread_summaries_come_back_in_the_order_asked() {
     let t = setup();
     let db = t.db();
-    db.upsert_messages(A, &[msg("s1", "T1"), msg("s2", "T2"), msg("s3", "T3")]).unwrap();
+    db.upsert_messages(&A.into(), &[msg("s1", "T1"), msg("s2", "T2"), msg("s3", "T3")]).unwrap();
     let got = db.get_thread_summaries(&[tref("T3"), tref("missing"), tref("T1")]).unwrap();
     assert_eq!(got.iter().map(|t| t.thread_key.clone()).collect::<Vec<_>>(), strings(&["T3", "T1"]));
 }
@@ -404,14 +404,14 @@ fn thread_summaries_come_back_in_the_order_asked() {
 fn drafts_list_and_message_by_header() {
     let t = setup();
     let db = t.db();
-    db.upsert_messages(A, &[ParsedMessage { folder: Folder::Drafts, date_ms: 5, ..msg("d1", "T1") }, msg("i1", "T2")]).unwrap();
+    db.upsert_messages(&A.into(), &[ParsedMessage { folder: Folder::Drafts, date_ms: 5, ..msg("d1", "T1") }, msg("i1", "T2")]).unwrap();
     let li = LocalMessageInput { account_id: A.into(), subject: "local".into(), text: "x".into(), ..Default::default() };
-    db.put_local_message(&li, "<d2@flint.local>", &mbox(Some("Me"), ME), MessageState::Draft, Folder::Drafts, None).unwrap();
+    db.put_local_message(&li, &"<d2@flint.local>".into(), &mbox(Some("Me"), ME), MessageState::Draft, Folder::Drafts, None).unwrap();
     let drafts = t.store.list_drafts(None).unwrap();
     assert_eq!(drafts.iter().map(|m| m.subject.clone()).collect::<Vec<_>>(), strings(&["local", "Subject d1"]));
-    assert_eq!(t.store.list_drafts(Some("nobody")).unwrap(), vec![]);
-    let m = t.store.message_by_hdr(A, "<d2@flint.local>").unwrap().unwrap();
+    assert_eq!(t.store.list_drafts(Some(&"nobody".into())).unwrap(), vec![]);
+    let m = t.store.message_by_hdr(&A.into(), &"<d2@flint.local>".into()).unwrap().unwrap();
     assert_eq!(m.thread_key, "<d2@flint.local>");
     assert_eq!(m.state, MessageState::Draft);
-    assert_eq!(t.store.message_by_hdr(A, "<nope>").unwrap(), None);
+    assert_eq!(t.store.message_by_hdr(&A.into(), &"<nope>".into()).unwrap(), None);
 }

@@ -18,7 +18,7 @@ use crate::google::gmail::{labels_to_state, GResult, GmailApi, GmailClient, Gmai
 use crate::google::oauth::{self, RefreshTokenAuth};
 use crate::imap::{normalize_app_password, ImapClient, ImapConfig};
 use crate::notify::Notifier;
-use crate::types::{Attachment, Provider, SyncStatus, WireAccount};
+use crate::types::{AccountId, Attachment, Provider, RemoteId, SyncStatus, ThreadKey, ThreadRef, WireAccount};
 use anyhow::{anyhow, Result};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use futures::{StreamExt, TryStreamExt};
@@ -126,20 +126,20 @@ pub struct SyncEngine {
     handle: Handle,
     http: reqwest::Client,
     /// Gmail clients per account (tests seed fakes here)
-    pub(crate) apis: Mutex<HashMap<String, Arc<dyn GmailApi>>>,
-    pub(crate) backfilling: Mutex<HashSet<String>>,
-    pub(crate) body_filling: Mutex<HashSet<String>>,
-    pub(crate) attachment_filling: Mutex<HashSet<String>>,
+    pub(crate) apis: Mutex<HashMap<AccountId, Arc<dyn GmailApi>>>,
+    pub(crate) backfilling: Mutex<HashSet<AccountId>>,
+    pub(crate) body_filling: Mutex<HashSet<AccountId>>,
+    pub(crate) attachment_filling: Mutex<HashSet<AccountId>>,
     /// In-flight on-demand body fetches, keyed by account/thread
-    pub(crate) thread_fetches: Mutex<HashMap<String, SharedFetch>>,
-    delta_running: Mutex<HashSet<String>>,
+    pub(crate) thread_fetches: Mutex<HashMap<ThreadRef, SharedFetch>>,
+    delta_running: Mutex<HashSet<AccountId>>,
     open_browser: BrowserFn,
 }
 
 /// Holds an account in a guard set for the life of a task
 struct SetGuard<'a> {
-    set: &'a Mutex<HashSet<String>>,
-    key: String,
+    set: &'a Mutex<HashSet<AccountId>>,
+    key: AccountId,
 }
 
 impl Drop for SetGuard<'_> {
@@ -175,7 +175,7 @@ impl SyncEngine {
 
     /// The Gmail client for an account, refreshing access tokens from the
     /// stored refresh token (a rotated one is persisted)
-    pub fn api(&self, account_id: &str) -> Result<Arc<dyn GmailApi>> {
+    pub fn api(&self, account_id: &AccountId) -> Result<Arc<dyn GmailApi>> {
         if let Some(api) = self.apis.lock().unwrap().get(account_id) {
             return Ok(api.clone());
         }
@@ -188,7 +188,7 @@ impl SyncEngine {
             .get_refresh_token(account_id)?
             .ok_or_else(|| anyhow!("Account has no stored credentials — re-add it in Settings"))?;
         let db = self.db.clone();
-        let id = account_id.to_string();
+        let id = account_id.clone();
         let auth = RefreshTokenAuth::new(
             self.http.clone(),
             client_id,
@@ -201,7 +201,7 @@ impl SyncEngine {
             }),
         );
         let api: Arc<dyn GmailApi> = Arc::new(GmailClient::new(self.http.clone(), Arc::new(auth)));
-        Ok(self.apis.lock().unwrap().entry(account_id.to_string()).or_insert(api).clone())
+        Ok(self.apis.lock().unwrap().entry(account_id.clone()).or_insert(api).clone())
     }
 
     /// Run the browser OAuth flow, create (or re-authorize) the account, start syncing
@@ -212,7 +212,7 @@ impl SyncEngine {
         let account_id = match self.db.get_account_by_email(&auth.email)? {
             Some(existing) => existing.id,
             None => {
-                let id = uuid::Uuid::new_v4().to_string();
+                let id = AccountId::from(uuid::Uuid::new_v4().to_string());
                 let color = ACCOUNT_COLORS[self.db.list_accounts()?.len() % ACCOUNT_COLORS.len()];
                 self.db.create_account(&id, &auth.email, &auth.name, color)?;
                 id
@@ -237,7 +237,7 @@ impl SyncEngine {
 
     /// The IMAP client for a non-Gmail account, from its stored settings
     /// and sealed app-specific password
-    fn imap_api(&self, account_id: &str) -> Result<Arc<dyn GmailApi>> {
+    fn imap_api(&self, account_id: &AccountId) -> Result<Arc<dyn GmailApi>> {
         let json = self.db.imap_config(account_id)?.ok_or_else(|| anyhow!("Account has no server settings — re-add it in Settings"))?;
         let cfg: ImapConfig = serde_json::from_str(&json)?;
         let password = self
@@ -245,7 +245,7 @@ impl SyncEngine {
             .get_refresh_token(account_id)?
             .ok_or_else(|| anyhow!("Account has no stored password — re-add it in Settings"))?;
         let api: Arc<dyn GmailApi> = Arc::new(ImapClient::new(self.db.clone(), account_id, cfg, password));
-        Ok(self.apis.lock().unwrap().entry(account_id.to_string()).or_insert(api).clone())
+        Ok(self.apis.lock().unwrap().entry(account_id.clone()).or_insert(api).clone())
     }
 
     /// Check the login, then create (or update the password of) an IMAP
@@ -273,7 +273,7 @@ impl SyncEngine {
                 existing.id
             }
             None => {
-                let id = uuid::Uuid::new_v4().to_string();
+                let id = AccountId::from(uuid::Uuid::new_v4().to_string());
                 let color = ACCOUNT_COLORS[self.db.list_accounts()?.len() % ACCOUNT_COLORS.len()];
                 self.db.create_account(&id, &email, &name, color)?;
                 id
@@ -293,14 +293,14 @@ impl SyncEngine {
         self.db.get_account(&account_id)?.ok_or_else(|| anyhow!("Account vanished during setup"))
     }
 
-    pub fn remove_account(&self, account_id: &str) -> Result<()> {
+    pub fn remove_account(&self, account_id: &AccountId) -> Result<()> {
         self.db.delete_account(account_id)?;
         self.apis.lock().unwrap().remove(account_id);
         self.notifier.mail_changed(true);
         Ok(())
     }
 
-    pub fn start_backfill(self: &Arc<Self>, account_id: &str) {
+    pub fn start_backfill(self: &Arc<Self>, account_id: &AccountId) {
         if self.backfilling.lock().unwrap().contains(account_id) {
             return;
         }
@@ -312,11 +312,11 @@ impl SyncEngine {
                 return;
             }
         }
-        if !self.backfilling.lock().unwrap().insert(account_id.to_string()) {
+        if !self.backfilling.lock().unwrap().insert(account_id.clone()) {
             return;
         }
         let me = self.clone();
-        let id = account_id.to_string();
+        let id = account_id.clone();
         self.handle.spawn(async move {
             let _guard = SetGuard { set: &me.backfilling, key: id.clone() };
             if let Err(e) = me.backfill_loop(&id).await {
@@ -326,7 +326,7 @@ impl SyncEngine {
     }
 
     /// Phase 1: every message as a metadata-only row, newest first
-    pub(crate) async fn backfill_loop(self: &Arc<Self>, account_id: &str) -> Result<()> {
+    pub(crate) async fn backfill_loop(self: &Arc<Self>, account_id: &AccountId) -> Result<()> {
         let api = self.api(account_id)?;
         loop {
             let Some(state) = self.db.get_backfill_state(account_id)? else { return Ok(()) };
@@ -336,7 +336,7 @@ impl SyncEngine {
             let page = api.list_message_ids(state.page_token.as_deref(), ListOpts::default()).await?;
             let mut fresh = Vec::new();
             for id in &page.ids {
-                if !self.db.has_message(account_id, id)? {
+                if !self.db.has_message(account_id, &id.into())? {
                     fresh.push(id.clone());
                 }
             }
@@ -360,7 +360,7 @@ impl SyncEngine {
     }
 
     /// Phase 2: bodies for metadata-only rows, newest first, until none are left
-    pub fn start_body_fill(self: &Arc<Self>, account_id: &str) {
+    pub fn start_body_fill(self: &Arc<Self>, account_id: &AccountId) {
         if self.body_filling.lock().unwrap().contains(account_id) {
             return;
         }
@@ -372,11 +372,11 @@ impl SyncEngine {
                 return;
             }
         }
-        if !self.body_filling.lock().unwrap().insert(account_id.to_string()) {
+        if !self.body_filling.lock().unwrap().insert(account_id.clone()) {
             return;
         }
         let me = self.clone();
-        let id = account_id.to_string();
+        let id = account_id.clone();
         self.handle.spawn(async move {
             let _guard = SetGuard { set: &me.body_filling, key: id.clone() };
             if let Err(e) = me.body_fill_loop(&id).await {
@@ -385,7 +385,7 @@ impl SyncEngine {
         });
     }
 
-    async fn body_fill_loop(&self, account_id: &str) -> Result<()> {
+    async fn body_fill_loop(&self, account_id: &AccountId) -> Result<()> {
         loop {
             if self.db.get_account(account_id)?.is_none() {
                 return Ok(());
@@ -403,15 +403,15 @@ impl SyncEngine {
     /// Fetch the bodies a thread is still missing before it is shown. True
     /// when anything was fetched. Concurrent opens of the same thread share
     /// one fetch; failures (offline, no credentials) propagate.
-    pub async fn ensure_bodies(self: &Arc<Self>, account_id: &str, thread_key: &str) -> Result<bool> {
-        let key = format!("{account_id}/{thread_key}");
+    pub async fn ensure_bodies(self: &Arc<Self>, account_id: &AccountId, thread_key: &ThreadKey) -> Result<bool> {
+        let key = ThreadRef::new(account_id.clone(), thread_key.clone());
         let fetch = {
             let mut map = self.thread_fetches.lock().unwrap();
             match map.get(&key) {
                 Some(f) => f.clone(),
                 None => {
                     let me = self.clone();
-                    let (a, t, k) = (account_id.to_string(), thread_key.to_string(), key.clone());
+                    let (a, t, k) = (account_id.clone(), thread_key.clone(), key.clone());
                     let fut: BoxFuture<'static, Result<bool, Arc<anyhow::Error>>> = async move {
                         let res = async {
                             let mut fetched = false;
@@ -444,14 +444,14 @@ impl SyncEngine {
     }
 
     /// Full fetch for metadata-only rows; a message Gmail no longer has is dropped
-    async fn fetch_bodies(&self, account_id: &str, ids: &[String]) -> Result<()> {
+    async fn fetch_bodies(&self, account_id: &AccountId, ids: &[String]) -> Result<()> {
         let api = self.api(account_id)?;
         let parsed = fetch_messages(&api, ids, false).await?;
         let mut full = Vec::new();
         for (p, id) in parsed.into_iter().zip(ids) {
             match p {
                 Some(p) => full.push(p),
-                None => self.db.delete_message(account_id, id)?,
+                None => self.db.delete_message(account_id, &id.into())?,
             }
         }
         // The gmail_id conflict path fills bodies into a 'missing' row (and refreshes labels)
@@ -463,7 +463,7 @@ impl SyncEngine {
     /// Attachment metadata for stored mail that lacks it (synced before it was
     /// recorded), newest first, without downloading bodies again. Runs until
     /// none are left; resumed at start and after each delta if it stopped.
-    pub fn start_attachment_fill(self: &Arc<Self>, account_id: &str) {
+    pub fn start_attachment_fill(self: &Arc<Self>, account_id: &AccountId) {
         if self.attachment_filling.lock().unwrap().contains(account_id) {
             return;
         }
@@ -475,11 +475,11 @@ impl SyncEngine {
                 return;
             }
         }
-        if !self.attachment_filling.lock().unwrap().insert(account_id.to_string()) {
+        if !self.attachment_filling.lock().unwrap().insert(account_id.clone()) {
             return;
         }
         let me = self.clone();
-        let id = account_id.to_string();
+        let id = account_id.clone();
         self.handle.spawn(async move {
             let _guard = SetGuard { set: &me.attachment_filling, key: id.clone() };
             if let Err(e) = me.attachment_fill_loop(&id).await {
@@ -488,7 +488,7 @@ impl SyncEngine {
         });
     }
 
-    pub(crate) async fn attachment_fill_loop(&self, account_id: &str) -> Result<()> {
+    pub(crate) async fn attachment_fill_loop(&self, account_id: &AccountId) -> Result<()> {
         loop {
             if self.db.get_account(account_id)?.is_none() {
                 return Ok(());
@@ -505,7 +505,7 @@ impl SyncEngine {
 
     /// Ask the server for these messages' parts and record them; a message
     /// it no longer has counts as having none (a delta will remove it)
-    pub(crate) async fn fetch_attachment_meta(&self, account_id: &str, ids: &[String]) -> Result<()> {
+    pub(crate) async fn fetch_attachment_meta(&self, account_id: &AccountId, ids: &[String]) -> Result<()> {
         let api = self.api(account_id)?;
         let mut lists = api.list_attachments(ids).await?.into_iter();
         let mut files = false;
@@ -513,9 +513,9 @@ impl SyncEngine {
             match lists.next().flatten() {
                 Some(list) => {
                     files |= list.iter().any(|a| !a.inline);
-                    self.db.set_attachments(account_id, id, &list)?;
+                    self.db.set_attachments(account_id, &id.into(), &list)?;
                 }
-                None => self.db.mark_attachments_none(account_id, id)?,
+                None => self.db.mark_attachments_none(account_id, &id.into())?,
             }
         }
         // Only a new paperclip changes what a list shows
@@ -528,7 +528,7 @@ impl SyncEngine {
     /// One attachment's bytes. Gmail attachment ids can go stale: on a 4xx
     /// the message's parts are fetched again (ids stored afresh) and the
     /// same part, found by its part id, is tried once more.
-    pub async fn fetch_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<Vec<u8>> {
+    pub async fn fetch_attachment(&self, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> Result<Vec<u8>> {
         let api = self.api(account_id)?;
         let err = match api.get_attachment(gmail_id, att).await {
             Ok(bytes) => return Ok(bytes),
@@ -569,15 +569,15 @@ impl SyncEngine {
         }
     }
 
-    async fn delta_sync(&self, account_id: &str) -> Result<()> {
-        if !self.delta_running.lock().unwrap().insert(account_id.to_string()) {
+    async fn delta_sync(&self, account_id: &AccountId) -> Result<()> {
+        if !self.delta_running.lock().unwrap().insert(account_id.clone()) {
             return Ok(());
         }
-        let _guard = SetGuard { set: &self.delta_running, key: account_id.to_string() };
+        let _guard = SetGuard { set: &self.delta_running, key: account_id.clone() };
         self.delta_inner(account_id).await
     }
 
-    pub(crate) async fn delta_inner(&self, account_id: &str) -> Result<()> {
+    pub(crate) async fn delta_inner(&self, account_id: &AccountId) -> Result<()> {
         let api = self.api(account_id)?;
         let Some(start) = self.db.get_history_id(account_id)? else { return Ok(()) };
         let mut changed = false;
@@ -597,12 +597,13 @@ impl SyncEngine {
                         }
                     }
                     for id in &entry.messages_deleted {
-                        self.db.delete_message(account_id, id)?;
+                        self.db.delete_message(account_id, &id.into())?;
                         changed = true;
                     }
                     for (id, labels) in &entry.label_changes {
-                        if self.db.has_message(account_id, id)? {
-                            self.db.update_message_state(account_id, id, labels_to_state(labels))?;
+                        let id = RemoteId::from(id);
+                        if self.db.has_message(account_id, &id)? {
+                            self.db.update_message_state(account_id, &id, labels_to_state(labels))?;
                             changed = true;
                         }
                     }
@@ -638,7 +639,7 @@ impl SyncEngine {
     ///   1. messages Gmail no longer has are deleted locally
     ///   2. folder/flags of everything we hold are recomputed from label listings
     ///   3. the newest messages we don't hold are fetched (capped)
-    async fn full_resync(&self, account_id: &str, api: &Arc<dyn GmailApi>) -> Result<()> {
+    async fn full_resync(&self, account_id: &AccountId, api: &Arc<dyn GmailApi>) -> Result<()> {
         log::warn!("[sync] history expired for {account_id}; running a full resync");
         let profile = api.get_profile().await?;
         let new_history_id = profile.history_id;
@@ -650,7 +651,7 @@ impl SyncEngine {
         let mut removed = 0;
         for (gmail_id, _) in &local {
             if !remote.contains(gmail_id.as_str()) {
-                self.db.delete_message(account_id, gmail_id)?;
+                self.db.delete_message(account_id, &gmail_id.into())?;
                 removed += 1;
             }
         }
@@ -672,7 +673,7 @@ impl SyncEngine {
                 .collect();
             let next = labels_to_state(&labels);
             if next != *cur {
-                self.db.update_message_state(account_id, gmail_id, next)?;
+                self.db.update_message_state(account_id, &gmail_id.into(), next)?;
                 relabelled += 1;
             }
         }
