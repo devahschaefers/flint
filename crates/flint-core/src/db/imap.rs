@@ -335,8 +335,8 @@ impl Db {
     pub fn ids_with_pending_actions(&self, account_id: &str) -> Result<std::collections::HashSet<String>> {
         let mut out = std::collections::HashSet::new();
         for op in self.list_ops()? {
-            if op.account_id == account_id && op.kind == crate::types::OpKind::Action {
-                out.extend(op.payload_strings("gmailIds"));
+            if let (true, super::OpPayload::Action { gmail_ids, .. }) = (op.account_id == account_id, op.payload) {
+                out.extend(gmail_ids);
             }
         }
         Ok(out)

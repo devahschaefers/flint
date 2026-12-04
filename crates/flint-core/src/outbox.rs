@@ -8,14 +8,13 @@
 //! unarchive must land in that order). Send and draft ops are independent of
 //! each other and of actions, and run whenever due.
 
-use crate::db::{Db, LocalMessage, LocalPatch, OpRow};
+use crate::db::{Db, LocalMessage, LocalPatch, OpPayload, OpRow};
 use crate::google::gmail::{GmailApi, GmailError};
 use crate::mime::{build_mime, OutgoingMail};
 use crate::notify::Notifier;
 use crate::sync::gmail_status;
 use crate::types::{Folder, LocalMessageInput, MailAction, Mailbox, MessageState, OpKind, OpState, WireOp};
 use anyhow::{anyhow, Result};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -55,32 +54,6 @@ fn error_text(e: &anyhow::Error) -> String {
     e.to_string()
 }
 
-// Payload shapes, field order and keys as the TS objects JSON.stringify to
-
-#[derive(Serialize)]
-struct ActionPayload<'a> {
-    #[serde(rename = "gmailIds")]
-    gmail_ids: &'a [String],
-    action: &'a str,
-    value: Option<bool>,
-}
-
-#[derive(Serialize)]
-struct HdrPayload<'a> {
-    #[serde(rename = "messageIdHdr")]
-    message_id_hdr: &'a str,
-}
-
-#[derive(Serialize)]
-struct DraftDeletePayload<'a> {
-    #[serde(rename = "messageIdHdr", skip_serializing_if = "Option::is_none")]
-    message_id_hdr: Option<&'a str>,
-    #[serde(rename = "gmailDraftId")]
-    gmail_draft_id: Option<&'a str>,
-    #[serde(rename = "gmailId")]
-    gmail_id: Option<&'a str>,
-}
-
 pub struct Outbox {
     db: Arc<Db>,
     api_for: ApiFor,
@@ -117,7 +90,7 @@ impl Outbox {
             return Ok(());
         }
         self.db.apply_local_action(account_id, gmail_ids, action, value)?;
-        self.db.enqueue_op(account_id, OpKind::Action, &ActionPayload { gmail_ids, action: action.as_str(), value }, None)?;
+        self.db.enqueue_op(account_id, &OpPayload::Action { gmail_ids: gmail_ids.to_vec(), action, value }, None)?;
         self.changed();
         self.kick(0);
         Ok(())
@@ -146,9 +119,9 @@ impl Outbox {
             .db
             .find_ops_for_message(&input.account_id, &hdr)?
             .into_iter()
-            .any(|op| op.kind == OpKind::DraftPut && op.state == OpState::Pending);
+            .any(|op| op.kind() == OpKind::DraftPut && op.state == OpState::Pending);
         if !pending {
-            self.db.enqueue_op(&input.account_id, OpKind::DraftPut, &HdrPayload { message_id_hdr: &hdr }, None)?;
+            self.db.enqueue_op(&input.account_id, &OpPayload::DraftPut { message_id_hdr: hdr.clone() }, None)?;
         }
         self.changed();
         self.kick(0);
@@ -162,11 +135,10 @@ impl Outbox {
         if local.gmail_draft_id.is_some() || (local.gmail_id.is_some() && local.state == MessageState::Draft) {
             self.db.enqueue_op(
                 account_id,
-                OpKind::DraftDelete,
-                &DraftDeletePayload {
-                    message_id_hdr: Some(hdr),
-                    gmail_draft_id: local.gmail_draft_id.as_deref(),
-                    gmail_id: local.gmail_id.as_deref(),
+                &OpPayload::DraftDelete {
+                    message_id_hdr: Some(hdr.to_string()),
+                    gmail_draft_id: local.gmail_draft_id.clone(),
+                    gmail_id: local.gmail_id.clone(),
                 },
                 None,
             )?;
@@ -190,7 +162,7 @@ impl Outbox {
             self.drop_pending_ops_for(&input.account_id, &hdr)?;
         }
         self.db.put_local_message(input, &hdr, &from, MessageState::Queued, Folder::Sent, Some(send_after))?;
-        self.db.enqueue_op(&input.account_id, OpKind::Send, &HdrPayload { message_id_hdr: &hdr }, Some(send_after))?;
+        self.db.enqueue_op(&input.account_id, &OpPayload::Send { message_id_hdr: hdr.clone() }, Some(send_after))?;
         if let Some(parent) = &input.in_reply_to {
             self.db.set_answered(&input.account_id, parent, true)?;
         }
@@ -223,7 +195,7 @@ impl Outbox {
                     ..Default::default()
                 },
             )?;
-            self.db.enqueue_op(account_id, OpKind::DraftPut, &HdrPayload { message_id_hdr: hdr }, None)?;
+            self.db.enqueue_op(account_id, &OpPayload::DraftPut { message_id_hdr: hdr.to_string() }, None)?;
         } else {
             self.db.delete_local_message(account_id, hdr)?;
         }
@@ -251,11 +223,11 @@ impl Outbox {
             .db
             .find_ops_for_message(account_id, hdr)?
             .into_iter()
-            .filter(|op| op.kind == OpKind::Send)
+            .filter(|op| op.kind() == OpKind::Send)
             .map(|op| op.id)
             .collect();
         if ops.is_empty() {
-            self.db.enqueue_op(account_id, OpKind::Send, &HdrPayload { message_id_hdr: hdr }, None)?;
+            self.db.enqueue_op(account_id, &OpPayload::Send { message_id_hdr: hdr.to_string() }, None)?;
         } else {
             self.db.retry_ops(Some(&ops))?;
         }
@@ -310,8 +282,8 @@ impl Outbox {
             ..Default::default()
         };
         for op in &ops {
-            match op.kind {
-                OpKind::Action => {
+            match &op.payload {
+                OpPayload::Action { gmail_ids, .. } => {
                     let entry = match refetch.iter_mut().find(|(a, _)| *a == op.account_id) {
                         Some(e) => e,
                         None => {
@@ -319,16 +291,14 @@ impl Outbox {
                             refetch.last_mut().unwrap()
                         }
                     };
-                    for id in op.payload_strings("gmailIds") {
-                        if !entry.1.contains(&id) {
-                            entry.1.push(id);
+                    for id in gmail_ids {
+                        if !entry.1.contains(id) {
+                            entry.1.push(id.clone());
                         }
                     }
                 }
-                OpKind::Send => {
-                    if let Some(hdr) = op.payload_str("messageIdHdr") {
-                        self.db.set_local_state(&op.account_id, hdr, &draft_patch)?;
-                    }
+                OpPayload::Send { message_id_hdr } => {
+                    self.db.set_local_state(&op.account_id, message_id_hdr, &draft_patch)?;
                 }
                 _ => {}
             }
@@ -336,11 +306,10 @@ impl Outbox {
         self.db.delete_ops(&ops.iter().map(|op| op.id).collect::<Vec<_>>())?;
         // The text of a discarded send lives on as a draft, in Gmail too
         for op in &ops {
-            if op.kind == OpKind::Send {
-                if let Some(hdr) = op.payload_str("messageIdHdr") {
-                    if self.db.get_local_message(&op.account_id, hdr)?.is_some() {
-                        self.db.enqueue_op(&op.account_id, OpKind::DraftPut, &HdrPayload { message_id_hdr: hdr }, None)?;
-                    }
+            if let OpPayload::Send { message_id_hdr } = &op.payload {
+                if self.db.get_local_message(&op.account_id, message_id_hdr)?.is_some() {
+                    let put = OpPayload::DraftPut { message_id_hdr: message_id_hdr.clone() };
+                    self.db.enqueue_op(&op.account_id, &put, None)?;
                 }
             }
         }
@@ -412,10 +381,9 @@ impl Outbox {
     /// Gmail for the Message-ID before deciding, so nothing is sent twice.
     pub(crate) async fn recover_interrupted(&self) -> Result<()> {
         for op in self.db.reset_running_ops()? {
-            if op.kind != OpKind::Send {
+            let OpPayload::Send { message_id_hdr: hdr } = op.payload else {
                 continue;
-            }
-            let hdr = op.payload_str("messageIdHdr").unwrap_or_default().to_string();
+            };
             if self.db.get_local_message(&op.account_id, &hdr)?.is_none() {
                 self.db.delete_op(op.id)?;
                 continue;
@@ -523,7 +491,7 @@ impl Outbox {
                     known.insert(account_id.clone());
                 }
                 // Actions lane: strict FIFO; a deferred/failed head blocks the lane
-                for op in ops.iter().filter(|o| o.kind == OpKind::Action) {
+                for op in ops.iter().filter(|o| o.kind() == OpKind::Action) {
                     if op.state != OpState::Pending || op.next_attempt_at > now {
                         break;
                     }
@@ -533,7 +501,7 @@ impl Outbox {
                     ran_any = true;
                 }
                 // Independent lanes
-                for op in ops.iter().filter(|o| o.kind != OpKind::Action) {
+                for op in ops.iter().filter(|o| o.kind() != OpKind::Action) {
                     if op.state != OpState::Pending || op.next_attempt_at > now {
                         continue;
                     }
@@ -550,11 +518,15 @@ impl Outbox {
     /// while recording the outcome.
     async fn run(&self, op: &OpRow) -> Result<bool> {
         self.db.mark_op_running(op.id)?;
-        let res = match op.kind {
-            OpKind::Action => self.run_action(op).await,
-            OpKind::Send => self.run_send(op).await,
-            OpKind::DraftPut => self.run_draft_put(op).await,
-            OpKind::DraftDelete => self.run_draft_delete(op).await,
+        let res = match &op.payload {
+            OpPayload::Action { gmail_ids, action, value } => {
+                self.run_action(&op.account_id, gmail_ids, *action, value.unwrap_or(false)).await
+            }
+            OpPayload::Send { message_id_hdr } => self.run_send(op, message_id_hdr).await,
+            OpPayload::DraftPut { message_id_hdr } => self.run_draft_put(&op.account_id, message_id_hdr).await,
+            OpPayload::DraftDelete { gmail_draft_id, gmail_id, .. } => {
+                self.run_draft_delete(&op.account_id, gmail_draft_id.clone(), gmail_id.as_deref()).await
+            }
         };
         match res {
             Ok(()) => {
@@ -564,12 +536,15 @@ impl Outbox {
             }
             Err(e) => {
                 let text = error_text(&e);
-                let hdr = op.payload_str("messageIdHdr");
-                let kind = op.kind;
+                let kind = op.kind();
+                let send_hdr = match &op.payload {
+                    OpPayload::Send { message_id_hdr } => Some(message_id_hdr.as_str()),
+                    _ => None,
+                };
                 if is_transient(&e) {
                     log::warn!("[outbox] {kind} #{} deferred: {text}", op.id);
                     self.db.defer_op(op.id, &text, self.db.now() + backoff(op.attempts))?;
-                    if let (Some(h), OpKind::Send) = (hdr, op.kind) {
+                    if let Some(h) = send_hdr {
                         self.db.set_local_state(
                             &op.account_id,
                             h,
@@ -583,7 +558,7 @@ impl Outbox {
                 } else {
                     log::error!("[outbox] {kind} #{} failed: {text}", op.id);
                     self.db.fail_op(op.id, &text)?;
-                    if let (Some(h), OpKind::Send) = (hdr, op.kind) {
+                    if let Some(h) = send_hdr {
                         self.db.set_local_state(
                             &op.account_id,
                             h,
@@ -601,30 +576,28 @@ impl Outbox {
         }
     }
 
-    async fn run_action(&self, op: &OpRow) -> Result<()> {
-        let api = (self.api_for)(&op.account_id)?;
-        let ids = op.payload_strings("gmailIds");
-        let value = op.payload.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+    async fn run_action(&self, account_id: &str, ids: &[String], action: MailAction, value: bool) -> Result<()> {
+        let api = (self.api_for)(account_id)?;
         let api = api.as_ref();
-        match op.payload_str("action").unwrap_or_default() {
-            "seen" => {
+        match action {
+            MailAction::Seen => {
                 if value {
-                    modify(api, &ids, &[], &["UNREAD"]).await?
+                    modify(api, ids, &[], &["UNREAD"]).await?
                 } else {
-                    modify(api, &ids, &["UNREAD"], &[]).await?
+                    modify(api, ids, &["UNREAD"], &[]).await?
                 }
             }
-            "flagged" => {
+            MailAction::Flagged => {
                 if value {
-                    modify(api, &ids, &["STARRED"], &[]).await?
+                    modify(api, ids, &["STARRED"], &[]).await?
                 } else {
-                    modify(api, &ids, &[], &["STARRED"]).await?
+                    modify(api, ids, &[], &["STARRED"]).await?
                 }
             }
-            "archive" => modify(api, &ids, &[], &["INBOX"]).await?,
-            "unarchive" => modify(api, &ids, &["INBOX"], &[]).await?,
-            "trash" => {
-                for id in &ids {
+            MailAction::Archive => modify(api, ids, &[], &["INBOX"]).await?,
+            MailAction::Unarchive => modify(api, ids, &["INBOX"], &[]).await?,
+            MailAction::Trash => {
+                for id in ids {
                     // Already gone is the same as trashed; sync removes the row
                     if let Err(e) = api.trash(id).await {
                         if !is_gone(&e) {
@@ -633,36 +606,34 @@ impl Outbox {
                     }
                 }
             }
-            "spam" => modify(api, &ids, &["SPAM"], &["INBOX"]).await?,
-            "inbox" => {
+            MailAction::Spam => modify(api, ids, &["SPAM"], &["INBOX"]).await?,
+            MailAction::Inbox => {
                 // Coming back from trash needs untrash; harmless 4xx if it wasn't there
-                for id in &ids {
+                for id in ids {
                     let _ = api.untrash(id).await;
                 }
-                modify(api, &ids, &["INBOX"], &["SPAM"]).await?
+                modify(api, ids, &["INBOX"], &["SPAM"]).await?
             }
-            other => log::warn!("[outbox] unknown action {other:?}; dropped"),
         }
         Ok(())
     }
 
-    async fn run_send(&self, op: &OpRow) -> Result<()> {
-        let hdr = op.payload_str("messageIdHdr").unwrap_or_default().to_string();
-        let Some(local) = self.db.get_local_message(&op.account_id, &hdr)? else {
+    async fn run_send(&self, op: &OpRow, hdr: &str) -> Result<()> {
+        let Some(local) = self.db.get_local_message(&op.account_id, hdr)? else {
             return Ok(()); // deleted meanwhile
         };
         if local.state == MessageState::Sent || local.state == MessageState::Synced {
             return Ok(());
         }
-        self.db.set_local_state(&op.account_id, &hdr, &LocalPatch { state: Some(MessageState::Sending), ..Default::default() })?;
+        self.db.set_local_state(&op.account_id, hdr, &LocalPatch { state: Some(MessageState::Sending), ..Default::default() })?;
         self.changed();
         let api = (self.api_for)(&op.account_id)?;
         // A retry after an unverified attempt must not double-send
         if op.attempts > 0 {
-            if let Some(already) = api.find_by_message_id(&hdr).await? {
+            if let Some(already) = api.find_by_message_id(hdr).await? {
                 self.db.set_local_state(
                     &op.account_id,
-                    &hdr,
+                    hdr,
                     &LocalPatch {
                         state: Some(MessageState::Sent),
                         gmail_id: Some(Some(already.clone())),
@@ -681,7 +652,7 @@ impl Outbox {
         let thread = if sent.thread_id.is_empty() { local.thread_id.clone() } else { Some(sent.thread_id.clone()) };
         self.db.set_local_state(
             &op.account_id,
-            &hdr,
+            hdr,
             &LocalPatch {
                 state: Some(MessageState::Sent),
                 gmail_id: Some(Some(sent.id.clone())),
@@ -698,11 +669,10 @@ impl Outbox {
         if local.gmail_draft_id.is_some() || local.gmail_id.is_some() {
             self.db.enqueue_op(
                 &op.account_id,
-                OpKind::DraftDelete,
-                &DraftDeletePayload {
+                &OpPayload::DraftDelete {
                     message_id_hdr: None,
-                    gmail_draft_id: local.gmail_draft_id.as_deref(),
-                    gmail_id: local.gmail_id.as_deref(),
+                    gmail_draft_id: local.gmail_draft_id.clone(),
+                    gmail_id: local.gmail_id.clone(),
                 },
                 None,
             )?;
@@ -741,13 +711,12 @@ impl Outbox {
         }
     }
 
-    async fn run_draft_put(&self, op: &OpRow) -> Result<()> {
-        let hdr = op.payload_str("messageIdHdr").unwrap_or_default().to_string();
-        let local = match self.db.get_local_message(&op.account_id, &hdr)? {
+    async fn run_draft_put(&self, account_id: &str, hdr: &str) -> Result<()> {
+        let local = match self.db.get_local_message(account_id, hdr)? {
             Some(l) if l.state == MessageState::Draft => l,
             _ => return Ok(()), // deleted or sent meanwhile
         };
-        let api = (self.api_for)(&op.account_id)?;
+        let api = (self.api_for)(account_id)?;
         let raw = self.build_raw(&local)?;
         let mut draft_id = local.gmail_draft_id.clone();
         // A draft that arrived via sync has a message id but no draft id yet
@@ -762,8 +731,8 @@ impl Outbox {
         };
         let thread = if res.thread_id.is_empty() { local.thread_id.clone() } else { Some(res.thread_id) };
         self.db.set_local_state(
-            &op.account_id,
-            &hdr,
+            account_id,
+            hdr,
             &LocalPatch {
                 gmail_draft_id: Some(Some(res.draft_id)),
                 gmail_id: Some((!res.message_id.is_empty()).then_some(res.message_id)),
@@ -774,12 +743,10 @@ impl Outbox {
         Ok(())
     }
 
-    async fn run_draft_delete(&self, op: &OpRow) -> Result<()> {
-        let api = (self.api_for)(&op.account_id)?;
-        let mut draft_id = op.payload_str("gmailDraftId").map(str::to_string);
-        let gmail_id = op.payload_str("gmailId").map(str::to_string);
+    async fn run_draft_delete(&self, account_id: &str, mut draft_id: Option<String>, gmail_id: Option<&str>) -> Result<()> {
+        let api = (self.api_for)(account_id)?;
         if draft_id.is_none() {
-            if let Some(g) = &gmail_id {
+            if let Some(g) = gmail_id {
                 draft_id = api.find_draft_id_for_message(g).await?;
             }
         }

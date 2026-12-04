@@ -4,7 +4,6 @@
 
 use crate::app::*;
 use crate::theme::*;
-use crate::views::root::parse_hex;
 use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
@@ -316,7 +315,7 @@ impl FlintApp {
                     .items_center()
                     .gap(px(12.))
                     .min_h(px(48.))
-                    .child(avatar(initials_of(&a.name), parse_hex(&a.color), ROW_AVATAR))
+                    .child(avatar(initials_of(&a.name), a.color, ROW_AVATAR))
                     .child(div().truncate().text_size(px(14.5)).text_color(c(STRONG)).child(a.name.clone()))
                     .child(spacer())
                     .child(div().truncate().text_size(px(13.)).text_color(c(META)).child(match a.provider {

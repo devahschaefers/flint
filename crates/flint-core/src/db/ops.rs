@@ -3,17 +3,111 @@
 //! operations already queued in the database must still drain.
 
 use super::Db;
-use crate::types::{OpKind, OpState, WireOp};
+use crate::types::{MailAction, OpKind, OpState, WireOp};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+
+/// What an op is to do. Each kind has its own JSON payload in `ops.payload`,
+/// with keys and key order exactly as the TS app wrote them (see the serde
+/// shapes below), so ops queued by any build still drain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpPayload {
+    /// `{"gmailIds":[..],"action":"archive","value":null}`
+    Action { gmail_ids: Vec<String>, action: MailAction, value: Option<bool> },
+    /// `{"messageIdHdr":".."}`
+    Send { message_id_hdr: String },
+    /// `{"messageIdHdr":".."}`
+    DraftPut { message_id_hdr: String },
+    /// `{"messageIdHdr":"..","gmailDraftId":..,"gmailId":..}`, the first key
+    /// left out when absent (a send cleaning up the draft it grew out of)
+    DraftDelete { message_id_hdr: Option<String>, gmail_draft_id: Option<String>, gmail_id: Option<String> },
+}
+
+#[derive(Serialize, Deserialize)]
+struct ActionJson {
+    #[serde(rename = "gmailIds", default)]
+    gmail_ids: Vec<String>,
+    action: MailAction,
+    #[serde(default)]
+    value: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HdrJson {
+    #[serde(rename = "messageIdHdr")]
+    message_id_hdr: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DraftDeleteJson {
+    #[serde(rename = "messageIdHdr", default, skip_serializing_if = "Option::is_none")]
+    message_id_hdr: Option<String>,
+    #[serde(rename = "gmailDraftId", default)]
+    gmail_draft_id: Option<String>,
+    #[serde(rename = "gmailId", default)]
+    gmail_id: Option<String>,
+}
+
+impl OpPayload {
+    pub fn kind(&self) -> OpKind {
+        match self {
+            OpPayload::Action { .. } => OpKind::Action,
+            OpPayload::Send { .. } => OpKind::Send,
+            OpPayload::DraftPut { .. } => OpKind::DraftPut,
+            OpPayload::DraftDelete { .. } => OpKind::DraftDelete,
+        }
+    }
+
+    /// The message a send or draft op is about
+    pub fn message_id_hdr(&self) -> Option<&str> {
+        match self {
+            OpPayload::Send { message_id_hdr } | OpPayload::DraftPut { message_id_hdr } => Some(message_id_hdr),
+            OpPayload::DraftDelete { message_id_hdr, .. } => message_id_hdr.as_deref(),
+            OpPayload::Action { .. } => None,
+        }
+    }
+
+    /// The stored JSON
+    pub fn to_json(&self) -> String {
+        let json = match self {
+            OpPayload::Action { gmail_ids, action, value } => {
+                serde_json::to_string(&ActionJson { gmail_ids: gmail_ids.clone(), action: *action, value: *value })
+            }
+            OpPayload::Send { message_id_hdr } | OpPayload::DraftPut { message_id_hdr } => {
+                serde_json::to_string(&HdrJson { message_id_hdr: message_id_hdr.clone() })
+            }
+            OpPayload::DraftDelete { message_id_hdr, gmail_draft_id, gmail_id } => serde_json::to_string(&DraftDeleteJson {
+                message_id_hdr: message_id_hdr.clone(),
+                gmail_draft_id: gmail_draft_id.clone(),
+                gmail_id: gmail_id.clone(),
+            }),
+        };
+        json.expect("serializable")
+    }
+
+    /// Read a stored payload of this kind
+    pub fn from_json(kind: OpKind, json: &str) -> serde_json::Result<OpPayload> {
+        Ok(match kind {
+            OpKind::Action => {
+                let a: ActionJson = serde_json::from_str(json)?;
+                OpPayload::Action { gmail_ids: a.gmail_ids, action: a.action, value: a.value }
+            }
+            OpKind::Send => OpPayload::Send { message_id_hdr: serde_json::from_str::<HdrJson>(json)?.message_id_hdr },
+            OpKind::DraftPut => OpPayload::DraftPut { message_id_hdr: serde_json::from_str::<HdrJson>(json)?.message_id_hdr },
+            OpKind::DraftDelete => {
+                let d: DraftDeleteJson = serde_json::from_str(json)?;
+                OpPayload::DraftDelete { message_id_hdr: d.message_id_hdr, gmail_draft_id: d.gmail_draft_id, gmail_id: d.gmail_id }
+            }
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpRow {
     pub id: i64,
     pub account_id: String,
-    pub kind: OpKind,
-    pub payload: Value,
+    pub payload: OpPayload,
     pub state: OpState,
     pub attempts: u32,
     pub next_attempt_at: i64,
@@ -22,38 +116,25 @@ pub struct OpRow {
 }
 
 impl OpRow {
-    pub fn payload_str(&self, key: &str) -> Option<&str> {
-        self.payload.get(key).and_then(Value::as_str)
-    }
-
-    pub fn payload_strings(&self, key: &str) -> Vec<String> {
-        self.payload
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
+    pub fn kind(&self) -> OpKind {
+        self.payload.kind()
     }
 
     pub fn to_wire(&self) -> WireOp {
         WireOp {
             id: self.id,
             account_id: self.account_id.clone(),
-            kind: self.kind,
+            kind: self.kind(),
             state: self.state,
-            attempts: self.attempts,
             last_error: self.last_error.clone(),
-            next_attempt_at: self.next_attempt_at,
-            created_at: self.created_at,
-            message_id_hdr: self.payload_str("messageIdHdr").map(str::to_string),
-            action: self.payload_str("action").map(str::to_string),
-            gmail_ids: self.payload_strings("gmailIds"),
         }
     }
 }
 
 const OP_COLS: &str = "id, account_id, kind, payload, state, attempts, next_attempt_at, last_error, created_at";
 
-/// Read op rows, skipping kinds this build does not know
+/// Read op rows, skipping ones this build cannot read (an unknown kind, or
+/// a payload not of its kind's shape)
 fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec<OpRow>> {
     let mut stmt = c.prepare_cached(&format!("SELECT {OP_COLS} FROM ops {tail}"))?;
     let rows = stmt
@@ -78,29 +159,26 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
                 log::warn!("[db] op #{id} has unknown kind {kind:?}; ignored");
                 return None;
             };
-            Some(OpRow {
-                id,
-                account_id,
-                kind,
-                payload: serde_json::from_str(&payload).unwrap_or(Value::Object(Default::default())),
-                state,
-                attempts,
-                next_attempt_at,
-                last_error,
-                created_at,
-            })
+            let payload = match OpPayload::from_json(kind, &payload) {
+                Ok(p) => p,
+                Err(e) => {
+                    log::warn!("[db] op #{id} ({kind}) has an unreadable payload ({e}); ignored");
+                    return None;
+                }
+            };
+            Some(OpRow { id, account_id, payload, state, attempts, next_attempt_at, last_error, created_at })
         })
         .collect())
 }
 
 impl Db {
-    pub fn enqueue_op<P: serde::Serialize>(&self, account_id: &str, kind: OpKind, payload: &P, run_at: Option<i64>) -> Result<i64> {
+    pub fn enqueue_op(&self, account_id: &str, payload: &OpPayload, run_at: Option<i64>) -> Result<i64> {
         let now = self.now();
-        let json = super::messages::to_json(payload);
+        let json = payload.to_json();
         self.write(|c| {
             c.execute(
                 "INSERT INTO ops (account_id, kind, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
-                params![account_id, kind, json, run_at.unwrap_or(now), now],
+                params![account_id, payload.kind(), json, run_at.unwrap_or(now), now],
             )?;
             Ok(c.last_insert_rowid())
         })

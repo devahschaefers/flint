@@ -13,7 +13,7 @@ mod storage_tests;
 mod sync_tests;
 
 use crate::clock::ManualClock;
-use crate::db::{BodyState, Db, ParsedMessage};
+use crate::db::{BodyState, Db, OpPayload, ParsedMessage};
 use crate::google::gmail::*;
 use crate::secrets::PlainSecrets;
 use crate::types::*;
