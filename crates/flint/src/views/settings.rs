@@ -269,7 +269,7 @@ impl FlintApp {
             )
     }
 
-    fn remove_account(&mut self, id: String, cx: &mut Context<Self>) {
+    fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
         self.bg(
             cx,
             move |engine| engine.remove_account(&id),

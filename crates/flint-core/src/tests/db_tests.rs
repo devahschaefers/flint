@@ -139,8 +139,8 @@ fn v1_rebuild_keeps_rows_and_dedupes_message_id_headers() {
         assert!(i.indexes.contains(&x.to_string()), "{x}");
     }
     assert_eq!(db.list_accounts().unwrap().iter().map(|a| a.id.clone()).collect::<Vec<_>>(), strings(&["a", "b"]));
-    assert_eq!(db.get_history_id("a").unwrap().as_deref(), Some("h1"));
-    let mut ids = db.list_gmail_ids("a").unwrap();
+    assert_eq!(db.get_history_id(&"a".into()).unwrap().as_deref(), Some("h1"));
+    let mut ids = db.list_gmail_ids(&"a".into()).unwrap();
     ids.sort();
     assert_eq!(ids, strings(&["g1", "g2", "g3", "g4"]));
     // v3 on top: the full-text index covers the copied rows
@@ -183,9 +183,9 @@ fn fresh_database_goes_straight_to_current_version() {
     let db = t.db();
     create_account(db, "a", "me@example.com");
     let li = LocalMessageInput { account_id: "a".into(), subject: "s".into(), text: "t".into(), ..Default::default() };
-    db.put_local_message(&li, "<local@x>", &mbox(Some("Me"), "me@example.com"), MessageState::Draft, Folder::Drafts, None)
+    db.put_local_message(&li, &"<local@x>".into(), &mbox(Some("Me"), "me@example.com"), MessageState::Draft, Folder::Drafts, None)
         .unwrap();
-    assert_eq!(db.get_local_message("a", "<local@x>").unwrap().unwrap().gmail_id, None);
+    assert_eq!(db.get_local_message(&"a".into(), &"<local@x>".into()).unwrap().unwrap().gmail_id, None);
     // WAL and the journal size limit are set
     let raw = Connection::open(t.path()).unwrap();
     let mode: String = raw.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
@@ -221,10 +221,10 @@ fn with_account() -> TestDb {
 fn adopts_a_local_row_by_message_id_instead_of_twinning() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&local_input(), H, &me(), MessageState::Queued, Folder::Sent, None).unwrap();
-    assert_eq!(db.get_local_message("a", H).unwrap().unwrap().gmail_id, None);
+    db.put_local_message(&local_input(), &H.into(), &me(), MessageState::Queued, Folder::Sent, None).unwrap();
+    assert_eq!(db.get_local_message(&"a".into(), &H.into()).unwrap().unwrap().gmail_id, None);
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage {
             thread_id: "T".into(),
             message_id_hdr: Some(H.into()),
@@ -234,11 +234,11 @@ fn adopts_a_local_row_by_message_id_instead_of_twinning() {
         }],
     )
     .unwrap();
-    let local = db.get_local_message("a", H).unwrap().unwrap();
+    let local = db.get_local_message(&"a".into(), &H.into()).unwrap().unwrap();
     assert_eq!(local.gmail_id.as_deref(), Some("G"));
     assert_eq!(local.thread_id.as_deref(), Some("T"));
-    assert_eq!(db.count_messages("a").unwrap(), 1);
-    assert_eq!(db.list_gmail_ids("a").unwrap(), strings(&["G"]));
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 1);
+    assert_eq!(db.list_gmail_ids(&"a".into()).unwrap(), strings(&["G"]));
     // the local body is kept; only ids/labels/snippet/date come from Gmail
     assert_eq!(local.body_text, "body text");
     // Gmail holding a non-draft copy means it went out
@@ -249,10 +249,10 @@ fn adopts_a_local_row_by_message_id_instead_of_twinning() {
 fn keeps_a_queued_row_queued_when_gmail_only_holds_a_draft() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&local_input(), H, &me(), MessageState::Queued, Folder::Sent, None).unwrap();
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: Some(H.into()), folder: Folder::Drafts, ..rec("GD") }])
+    db.put_local_message(&local_input(), &H.into(), &me(), MessageState::Queued, Folder::Sent, None).unwrap();
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: Some(H.into()), folder: Folder::Drafts, ..rec("GD") }])
         .unwrap();
-    let local = db.get_local_message("a", H).unwrap().unwrap();
+    let local = db.get_local_message(&"a".into(), &H.into()).unwrap().unwrap();
     assert_eq!(local.gmail_id.as_deref(), Some("GD"));
     assert_eq!(local.state, MessageState::Queued);
 }
@@ -261,10 +261,10 @@ fn keeps_a_queued_row_queued_when_gmail_only_holds_a_draft() {
 fn moves_a_sent_row_to_synced_when_its_copy_comes_back() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&local_input(), H, &me(), MessageState::Queued, Folder::Sent, None).unwrap();
+    db.put_local_message(&local_input(), &H.into(), &me(), MessageState::Queued, Folder::Sent, None).unwrap();
     db.set_local_state(
-        "a",
-        H,
+        &"a".into(),
+        &H.into(),
         &LocalPatch {
             state: Some(MessageState::Sent),
             gmail_id: Some(Some("G".into())),
@@ -273,22 +273,22 @@ fn moves_a_sent_row_to_synced_when_its_copy_comes_back() {
         },
     )
     .unwrap();
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: Some(H.into()), folder: Folder::Sent, ..rec("G") }])
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: Some(H.into()), folder: Folder::Sent, ..rec("G") }])
         .unwrap();
     let w = wire(db, "a", H).unwrap();
     assert_eq!(w.state, MessageState::Synced);
     assert_eq!(w.folder, Folder::Sent);
-    assert_eq!(db.count_messages("a").unwrap(), 1);
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 1);
 }
 
 #[test]
 fn refreshes_label_state_on_a_known_gmail_id() {
     let t = with_account();
     let db = t.db();
-    db.upsert_messages("a", &[rec("G")]).unwrap();
-    db.upsert_messages("a", &[ParsedMessage { folder: Folder::Archive, seen: true, flagged: true, ..rec("G") }]).unwrap();
-    assert_eq!(db.count_messages("a").unwrap(), 1);
-    let w = db.get_message_wire("a", "G").unwrap().unwrap();
+    db.upsert_messages(&"a".into(), &[rec("G")]).unwrap();
+    db.upsert_messages(&"a".into(), &[ParsedMessage { folder: Folder::Archive, seen: true, flagged: true, ..rec("G") }]).unwrap();
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 1);
+    let w = db.get_message_wire(&"a".into(), &"G".into()).unwrap().unwrap();
     assert_eq!((w.folder, w.seen, w.flagged), (Folder::Archive, true, true));
 }
 
@@ -296,14 +296,14 @@ fn refreshes_label_state_on_a_known_gmail_id() {
 fn stores_a_header_colliding_message_without_its_header() {
     let t = with_account();
     let db = t.db();
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: None, ..rec("GA") }]).unwrap();
-    db.put_local_message(&local_input(), H, &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
-    db.set_local_state("a", H, &LocalPatch { gmail_id: Some(Some("GB".into())), ..Default::default() }).unwrap();
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: None, ..rec("GA") }]).unwrap();
+    db.put_local_message(&local_input(), &H.into(), &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
+    db.set_local_state(&"a".into(), &H.into(), &LocalPatch { gmail_id: Some(Some("GB".into())), ..Default::default() }).unwrap();
     // Gmail now claims GA carries header H: adopting would put GA on two rows
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: Some(H.into()), seen: true, ..rec("GA") }]).unwrap();
-    assert_eq!(db.count_messages("a").unwrap(), 2);
-    assert_eq!(db.get_local_message("a", H).unwrap().unwrap().gmail_id.as_deref(), Some("GB"));
-    assert!(db.get_message_wire("a", "GA").unwrap().unwrap().seen);
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: Some(H.into()), seen: true, ..rec("GA") }]).unwrap();
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 2);
+    assert_eq!(db.get_local_message(&"a".into(), &H.into()).unwrap().unwrap().gmail_id.as_deref(), Some("GB"));
+    assert!(db.get_message_wire(&"a".into(), &"GA".into()).unwrap().unwrap().seen);
 }
 
 #[test]
@@ -311,10 +311,10 @@ fn keeps_the_same_header_in_two_accounts_as_two_rows() {
     let t = with_account();
     let db = t.db();
     create_account(db, "b", "other@example.com");
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: Some("<same@x>".into()), ..rec("G1") }]).unwrap();
-    db.upsert_messages("b", &[ParsedMessage { message_id_hdr: Some("<same@x>".into()), ..rec("G2") }]).unwrap();
-    assert_eq!(db.count_messages("a").unwrap(), 1);
-    assert_eq!(db.count_messages("b").unwrap(), 1);
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: Some("<same@x>".into()), ..rec("G1") }]).unwrap();
+    db.upsert_messages(&"b".into(), &[ParsedMessage { message_id_hdr: Some("<same@x>".into()), ..rec("G2") }]).unwrap();
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 1);
+    assert_eq!(db.count_messages(&"b".into()).unwrap(), 1);
 }
 
 #[test]
@@ -322,10 +322,10 @@ fn mailbox_json_matches_json_stringify() {
     let t = with_account();
     let db = t.db();
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage {
             to: vec![mbox(Some("Ann \"A\""), "ann@x.com"), mbox(None, "bob@x.com")],
-            references: strings(&["<r1@x>"]),
+            references: texts(&["<r1@x>"]),
             reply_to: Some(mbox(None, "r@x.com")),
             ..rec("J")
         }],
@@ -352,7 +352,7 @@ fn reply_input() -> LocalMessageInput {
         cc: vec![mbox(None, "cc@example.com")],
         subject: "first".into(),
         text: "first body".into(),
-        references: strings(&["<p@x>"]),
+        references: texts(&["<p@x>"]),
         in_reply_to: Some("<p@x>".into()),
         thread_id: Some("T1".into()),
         ..Default::default()
@@ -365,8 +365,8 @@ const L: &str = "<L@flint.local>";
 fn put_local_message_inserts_a_seen_unflagged_row() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&reply_input(), L, &me(), MessageState::Queued, Folder::Sent, Some(12345)).unwrap();
-    let local = db.get_local_message("a", L).unwrap().unwrap();
+    db.put_local_message(&reply_input(), &L.into(), &me(), MessageState::Queued, Folder::Sent, Some(12345)).unwrap();
+    let local = db.get_local_message(&"a".into(), &L.into()).unwrap().unwrap();
     assert_eq!(local.account_id, "a");
     assert_eq!(local.message_id_hdr, L);
     assert_eq!((local.gmail_id.clone(), local.gmail_draft_id.clone()), (None, None));
@@ -391,10 +391,10 @@ fn put_local_message_inserts_a_seen_unflagged_row() {
 fn put_local_message_on_an_existing_header_keeps_gmail_ids_and_thread() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&reply_input(), L, &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
+    db.put_local_message(&reply_input(), &L.into(), &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
     db.set_local_state(
-        "a",
-        L,
+        &"a".into(),
+        &L.into(),
         &LocalPatch {
             gmail_id: Some(Some("G".into())),
             gmail_draft_id: Some(Some("D".into())),
@@ -410,8 +410,8 @@ fn put_local_message_on_an_existing_header_keeps_gmail_ids_and_thread() {
         thread_id: Some("T2".into()),
         ..reply_input()
     };
-    db.put_local_message(&second, L, &me(), MessageState::Queued, Folder::Sent, Some(99)).unwrap();
-    let local = db.get_local_message("a", L).unwrap().unwrap();
+    db.put_local_message(&second, &L.into(), &me(), MessageState::Queued, Folder::Sent, Some(99)).unwrap();
+    let local = db.get_local_message(&"a".into(), &L.into()).unwrap().unwrap();
     assert_eq!(local.subject, "second");
     assert_eq!(local.body_text, "second body");
     assert_eq!(local.body_html.as_deref(), Some("<p>hi</p>"));
@@ -420,27 +420,27 @@ fn put_local_message_on_an_existing_header_keeps_gmail_ids_and_thread() {
     assert_eq!(local.thread_id.as_deref(), Some("T1"));
     assert_eq!((local.state, local.send_after), (MessageState::Queued, Some(99)));
     assert_eq!(wire(db, "a", L).unwrap().send_error, None);
-    assert_eq!(db.count_messages("a").unwrap(), 1);
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 1);
 }
 
 #[test]
 fn set_local_state_patches_only_the_given_fields() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&reply_input(), L, &me(), MessageState::Queued, Folder::Sent, Some(5)).unwrap();
+    db.put_local_message(&reply_input(), &L.into(), &me(), MessageState::Queued, Folder::Sent, Some(5)).unwrap();
     db.set_local_state(
-        "a",
-        L,
+        &"a".into(),
+        &L.into(),
         &LocalPatch { state: Some(MessageState::Failed), send_error: Some(Some("nope".into())), ..Default::default() },
     )
     .unwrap();
-    let local = db.get_local_message("a", L).unwrap().unwrap();
+    let local = db.get_local_message(&"a".into(), &L.into()).unwrap().unwrap();
     assert_eq!((local.state, local.send_after), (MessageState::Failed, Some(5)));
     assert_eq!(wire(db, "a", L).unwrap().send_error.as_deref(), Some("nope"));
 
     db.set_local_state(
-        "a",
-        L,
+        &"a".into(),
+        &L.into(),
         &LocalPatch {
             state: Some(MessageState::Sent),
             gmail_id: Some(Some("G".into())),
@@ -451,43 +451,43 @@ fn set_local_state_patches_only_the_given_fields() {
         },
     )
     .unwrap();
-    let local = db.get_local_message("a", L).unwrap().unwrap();
+    let local = db.get_local_message(&"a".into(), &L.into()).unwrap().unwrap();
     assert_eq!(local.state, MessageState::Sent);
     assert_eq!(local.gmail_id.as_deref(), Some("G"));
     assert_eq!(local.thread_id.as_deref(), Some("T9"));
     assert_eq!(local.send_after, None);
     assert_eq!(wire(db, "a", L).unwrap().send_error, None);
 
-    db.set_local_state("a", L, &LocalPatch::default()).unwrap();
-    assert_eq!(db.get_local_message("a", L).unwrap().unwrap().state, MessageState::Sent);
+    db.set_local_state(&"a".into(), &L.into(), &LocalPatch::default()).unwrap();
+    assert_eq!(db.get_local_message(&"a".into(), &L.into()).unwrap().unwrap().state, MessageState::Sent);
 }
 
 #[test]
 fn has_own_reply_ignores_the_excluded_row_and_address_case() {
     let t = with_account();
     let db = t.db();
-    db.put_local_message(&reply_input(), L, &me(), MessageState::Queued, Folder::Sent, None).unwrap();
-    assert!(!db.has_own_reply("a", "<p@x>", "me@example.com", L).unwrap());
-    db.put_local_message(&reply_input(), "<L2@flint.local>", &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
-    assert!(db.has_own_reply("a", "<p@x>", "ME@Example.com", L).unwrap());
-    db.delete_local_message("a", "<L2@flint.local>").unwrap();
+    db.put_local_message(&reply_input(), &L.into(), &me(), MessageState::Queued, Folder::Sent, None).unwrap();
+    assert!(!db.has_own_reply(&"a".into(), &"<p@x>".into(), "me@example.com", &L.into()).unwrap());
+    db.put_local_message(&reply_input(), &"<L2@flint.local>".into(), &me(), MessageState::Draft, Folder::Drafts, None).unwrap();
+    assert!(db.has_own_reply(&"a".into(), &"<p@x>".into(), "ME@Example.com", &L.into()).unwrap());
+    db.delete_local_message(&"a".into(), &"<L2@flint.local>".into()).unwrap();
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage { in_reply_to: Some("<p@x>".into()), from_addr: "them@example.com".into(), ..rec("G") }],
     )
     .unwrap();
-    assert!(!db.has_own_reply("a", "<p@x>", "me@example.com", L).unwrap());
+    assert!(!db.has_own_reply(&"a".into(), &"<p@x>".into(), "me@example.com", &L.into()).unwrap());
 }
 
 #[test]
 fn set_answered_flips_the_parent_flag() {
     let t = with_account();
     let db = t.db();
-    db.upsert_messages("a", &[ParsedMessage { message_id_hdr: Some("<p@x>".into()), ..rec("P") }]).unwrap();
-    db.set_answered("a", "<p@x>", true).unwrap();
-    assert!(db.get_message_wire("a", "P").unwrap().unwrap().answered);
-    db.set_answered("a", "<p@x>", false).unwrap();
-    assert!(!db.get_message_wire("a", "P").unwrap().unwrap().answered);
+    db.upsert_messages(&"a".into(), &[ParsedMessage { message_id_hdr: Some("<p@x>".into()), ..rec("P") }]).unwrap();
+    db.set_answered(&"a".into(), &"<p@x>".into(), true).unwrap();
+    assert!(db.get_message_wire(&"a".into(), &"P".into()).unwrap().unwrap().answered);
+    db.set_answered(&"a".into(), &"<p@x>".into(), false).unwrap();
+    assert!(!db.get_message_wire(&"a".into(), &"P".into()).unwrap().unwrap().answered);
 }
 
 #[test]
@@ -515,25 +515,25 @@ fn refresh_tokens_are_sealed_and_read_back() {
     .unwrap();
     let db = &store.db;
     create_account(db, "a", "me@example.com");
-    assert_eq!(db.get_refresh_token("a").unwrap(), None);
-    db.save_refresh_token("a", "1//tok").unwrap();
+    assert_eq!(db.get_refresh_token(&"a".into()).unwrap(), None);
+    db.save_refresh_token(&"a".into(), "1//tok").unwrap();
     let raw = Connection::open(dir.path().join("mail.db")).unwrap();
     let stored: String = raw.query_row("SELECT refresh_token FROM accounts WHERE id = 'a'", [], |r| r.get(0)).unwrap();
     assert!(stored.starts_with("enc:"));
-    assert_eq!(db.get_refresh_token("a").unwrap().as_deref(), Some("1//tok"));
+    assert_eq!(db.get_refresh_token(&"a".into()).unwrap().as_deref(), Some("1//tok"));
     // A row written without encryption reads back too
     raw.execute("UPDATE accounts SET refresh_token = 'plain:abc' WHERE id = 'a'", []).unwrap();
-    assert_eq!(db.get_refresh_token("a").unwrap().as_deref(), Some("abc"));
+    assert_eq!(db.get_refresh_token(&"a".into()).unwrap().as_deref(), Some("abc"));
 }
 
 #[test]
 fn deleting_an_account_cascades_to_messages_and_ops() {
     let t = with_account();
     let db = t.db();
-    db.upsert_messages("a", &[rec("g1")]).unwrap();
-    db.enqueue_op("a", &OpPayload::Action { gmail_ids: strings(&["g1"]), action: MailAction::Archive, value: None }, None).unwrap();
-    db.delete_account("a").unwrap();
-    assert_eq!(db.count_messages("a").unwrap(), 0);
+    db.upsert_messages(&"a".into(), &[rec("g1")]).unwrap();
+    db.enqueue_op(&"a".into(), &OpPayload::Action { gmail_ids: texts(&["g1"]), action: MailAction::Archive, value: None }, None).unwrap();
+    db.delete_account(&"a".into()).unwrap();
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 0);
     assert!(db.list_ops().unwrap().is_empty());
     assert_eq!(db.count_indexed().unwrap(), 0);
 }
@@ -542,8 +542,8 @@ fn deleting_an_account_cascades_to_messages_and_ops() {
 fn account_colors_read_as_rgb_and_stay_css_hex_on_disk() {
     let t = fresh();
     let db = t.db();
-    db.create_account("a", "a@example.com", "A", "#4E9BF5").unwrap();
-    db.create_account("b", "b@example.com", "B", "not a colour").unwrap();
+    db.create_account(&"a".into(), "a@example.com", "A", "#4E9BF5").unwrap();
+    db.create_account(&"b".into(), "b@example.com", "B", "not a colour").unwrap();
     let colors: Vec<u32> = db.list_accounts().unwrap().iter().map(|a| a.color).collect();
     assert_eq!(colors, vec![0x4E9BF5, 0x3A3A3A]);
     let stored: String = rusqlite::Connection::open(t.path())

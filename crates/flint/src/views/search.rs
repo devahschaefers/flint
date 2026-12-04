@@ -100,7 +100,7 @@ impl FlintApp {
         search.loading = true;
         self.bg(
             cx,
-            move |engine| engine.store().search_threads(&query, scope.as_deref(), RESULT_LIMIT),
+            move |engine| engine.store().search_threads(&query, scope.as_ref(), RESULT_LIMIT),
             move |this, result, _| {
                 let Some(search) = this.search.as_mut() else { return };
                 if search.seq != seq {

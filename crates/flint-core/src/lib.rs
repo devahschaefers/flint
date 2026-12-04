@@ -23,6 +23,7 @@ pub mod attachments;
 pub mod clock;
 pub mod db;
 pub mod google;
+pub mod ids;
 pub mod imap;
 pub mod mime;
 pub mod notify;
@@ -102,7 +103,7 @@ impl Store {
     }
 
     /// The smart inbox's bundle rows
-    pub fn inbox_overview(&self, account_id: Option<&str>, include_archived: bool) -> Result<InboxOverview> {
+    pub fn inbox_overview(&self, account_id: Option<&AccountId>, include_archived: bool) -> Result<InboxOverview> {
         self.db.inbox_overview(account_id, include_archived)
     }
 
@@ -118,21 +119,21 @@ impl Store {
     }
 
     /// How each sender's mail has been read since `since_ms`
-    pub fn sender_reads(&self, since_ms: i64) -> Result<std::collections::HashMap<(String, String), SenderReads>> {
+    pub fn sender_reads(&self, since_ms: i64) -> Result<std::collections::HashMap<(AccountId, String), SenderReads>> {
         self.db.sender_reads(since_ms)
     }
 
     /// Full-text search, best match first, one row per conversation
-    pub fn search_threads(&self, query: &str, account_id: Option<&str>, limit: usize) -> Result<Vec<SearchResult>> {
+    pub fn search_threads(&self, query: &str, account_id: Option<&AccountId>, limit: usize) -> Result<Vec<SearchResult>> {
         self.db.search_threads(query, account_id, limit)
     }
 
     /// Drafts as individual messages, newest first
-    pub fn list_drafts(&self, account_id: Option<&str>) -> Result<Vec<WireMessage>> {
+    pub fn list_drafts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireMessage>> {
         self.db.list_draft_messages(account_id)
     }
 
-    pub fn list_contacts(&self, account_id: Option<&str>) -> Result<Vec<WireContact>> {
+    pub fn list_contacts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireContact>> {
         self.db.list_contacts(account_id)
     }
 
@@ -141,7 +142,7 @@ impl Store {
     }
 
     /// One message by its Message-ID header (drafts the composer edits)
-    pub fn message_by_hdr(&self, account_id: &str, hdr: &str) -> Result<Option<WireMessage>> {
+    pub fn message_by_hdr(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Option<WireMessage>> {
         self.db.get_message_wire_by_hdr(account_id, hdr)
     }
 
@@ -276,26 +277,26 @@ impl Engine {
     }
 
     /// Store a draft (local row + queued push to Gmail Drafts); returns its Message-ID
-    pub fn save_draft(&self, input: LocalMessageInput) -> Result<String> {
+    pub fn save_draft(&self, input: LocalMessageInput) -> Result<MsgIdHeader> {
         self.inner.outbox.save_draft(&input)
     }
 
     /// Delete a local message (draft or failed send), and its Gmail draft if any
-    pub fn delete_local(&self, account_id: &str, hdr: &str) -> Result<()> {
+    pub fn delete_local(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         self.inner.outbox.delete_local(account_id, hdr)
     }
 
     /// Queue a message to leave at `send_after_ms` (now, or the end of an undo window)
-    pub fn queue_send(&self, input: LocalMessageInput, send_after_ms: i64) -> Result<String> {
+    pub fn queue_send(&self, input: LocalMessageInput, send_after_ms: i64) -> Result<MsgIdHeader> {
         self.inner.outbox.queue_send(&input, send_after_ms)
     }
 
     /// Pull a queued/failed message back; false once it is sending or sent
-    pub fn cancel_send(&self, account_id: &str, hdr: &str, as_draft: bool) -> Result<bool> {
+    pub fn cancel_send(&self, account_id: &AccountId, hdr: &MsgIdHeader, as_draft: bool) -> Result<bool> {
         self.inner.outbox.cancel_send(account_id, hdr, as_draft)
     }
 
-    pub fn retry_send(&self, account_id: &str, hdr: &str) -> Result<()> {
+    pub fn retry_send(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         self.inner.outbox.retry_send(account_id, hdr)
     }
 
@@ -304,12 +305,12 @@ impl Engine {
         self.inner.outbox.list_troubled()
     }
 
-    pub fn retry_outbox(&self, ids: Option<Vec<i64>>) -> Result<()> {
+    pub fn retry_outbox(&self, ids: Option<Vec<OpId>>) -> Result<()> {
         self.inner.outbox.retry(ids.as_deref())
     }
 
     /// Drop ops and re-fetch the affected messages so local state matches Gmail
-    pub fn discard_outbox(&self, ids: Option<Vec<i64>>) -> Result<()> {
+    pub fn discard_outbox(&self, ids: Option<Vec<OpId>>) -> Result<()> {
         let outbox = self.inner.outbox.clone();
         self.block_on(async move { outbox.discard(ids.as_deref()).await })
     }
@@ -327,7 +328,7 @@ impl Engine {
         self.block_on(async move { sync.add_imap_account(req).await })
     }
 
-    pub fn remove_account(&self, account_id: &str) -> Result<()> {
+    pub fn remove_account(&self, account_id: &AccountId) -> Result<()> {
         self.inner.sync.remove_account(account_id)
     }
 
@@ -345,24 +346,24 @@ impl Engine {
     // ---------- attachments ----------
 
     /// Where an attachment's file is kept once downloaded
-    pub fn attachment_path(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> PathBuf {
+    pub fn attachment_path(&self, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> PathBuf {
         attachments::cache_path(&self.inner.attachment_dir, account_id, gmail_id, att)
     }
 
     /// The downloaded file, if it has been downloaded (no network)
-    pub fn cached_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Option<PathBuf> {
+    pub fn cached_attachment(&self, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> Option<PathBuf> {
         Some(self.attachment_path(account_id, gmail_id, att)).filter(|p| p.is_file())
     }
 
     /// The attachment as a file on disk: the one downloaded before, else
     /// fetched from the server now (blocks until it is written)
-    pub fn download_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<PathBuf> {
+    pub fn download_attachment(&self, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> Result<PathBuf> {
         let path = self.attachment_path(account_id, gmail_id, att);
         if path.is_file() {
             return Ok(path);
         }
         let sync = self.inner.sync.clone();
-        let (a, g, at) = (account_id.to_string(), gmail_id.to_string(), att.clone());
+        let (a, g, at) = (account_id.clone(), gmail_id.clone(), att.clone());
         let bytes = self.block_on(async move { sync.fetch_attachment(&a, &g, &at).await })?;
         attachments::write_file(&path, &bytes)?;
         log::info!("[attachments] downloaded {} bytes", bytes.len());
@@ -371,7 +372,7 @@ impl Engine {
 
     /// A copy in `~/Downloads` under a free name (downloading it first if
     /// needed); returns where it went
-    pub fn save_attachment(&self, account_id: &str, gmail_id: &str, att: &Attachment) -> Result<PathBuf> {
+    pub fn save_attachment(&self, account_id: &AccountId, gmail_id: &RemoteId, att: &Attachment) -> Result<PathBuf> {
         let src = self.download_attachment(account_id, gmail_id, att)?;
         Ok(attachments::save_copy(&src, &attachments::downloads_dir(), &att.display_name())?)
     }

@@ -64,8 +64,8 @@ pub fn fresh() -> TestDb {
 pub fn rec(gmail_id: &str) -> ParsedMessage {
     ParsedMessage {
         gmail_id: gmail_id.into(),
-        thread_id: format!("th-{gmail_id}"),
-        message_id_hdr: Some(format!("<{gmail_id}@example.com>")),
+        thread_id: format!("th-{gmail_id}").into(),
+        message_id_hdr: Some(format!("<{gmail_id}@example.com>").into()),
         in_reply_to: None,
         references: vec![],
         from_name: Some("Sender".into()),
@@ -93,7 +93,7 @@ pub fn mbox(name: Option<&str>, address: &str) -> Mailbox {
 }
 
 pub fn create_account(db: &Db, id: &str, email: &str) {
-    db.create_account(id, email, "Me", "#000").unwrap();
+    db.create_account(&id.into(), email, "Me", "#000").unwrap();
 }
 
 /// The UI-facing row for a local message, by Message-ID header
@@ -116,6 +116,11 @@ pub fn input(account_id: &str) -> LocalMessageInput {
 
 pub fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Ids of one kind (`RemoteId`, `MsgIdHeader`...) from their text
+pub fn texts<T: for<'a> From<&'a str>>(v: &[&str]) -> Vec<T> {
+    v.iter().map(|s| T::from(s)).collect()
 }
 
 // ---------- fake Gmail ----------

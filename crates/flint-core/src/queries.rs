@@ -176,7 +176,7 @@ fn thread_summaries(c: &Connection, refs: &[ThreadRef]) -> Result<Vec<WireThread
     // Not cached: the statement text depends on the number of refs
     let mut stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(p.as_refs().as_slice(), thread_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut by_ref: HashMap<(String, String), WireThread> =
+    let mut by_ref: HashMap<(AccountId, ThreadKey), WireThread> =
         rows.into_iter().map(|t| ((t.account_id.clone(), t.thread_key.clone()), t)).collect();
     Ok(refs
         .iter()
@@ -193,7 +193,7 @@ const CONTACTS_CAP: usize = 1000;
 pub struct ResolvedAction {
     pub action: MailAction,
     pub value: Option<bool>,
-    pub gmail_ids: Vec<String>,
+    pub gmail_ids: Vec<RemoteId>,
 }
 
 impl Db {
@@ -236,9 +236,9 @@ impl Db {
 
     /// The smart inbox's group rows: non-important inbox conversations
     /// bucketed by the newest message's category, with up to six people chips
-    pub fn inbox_overview(&self, account_id: Option<&str>, include_archived: bool) -> Result<InboxOverview> {
+    pub fn inbox_overview(&self, account_id: Option<&AccountId>, include_archived: bool) -> Result<InboxOverview> {
         let mut p = Params::default();
-        p.opt("accountId", account_id);
+        p.opt("accountId", account_id.map(AccountId::as_str));
         let view = ThreadListView::Inbox { include_archived, category: None, important_only: false };
         let filter = view_filter(&view, &mut p);
         let sql = format!("{} WHERE {filter} AND agg.important = 0 {ORDER}", threads_sql(""));
@@ -281,7 +281,7 @@ impl Db {
 
     /// Full-text search returning conversations, best match first, each with
     /// its best-matching message
-    pub fn search_threads(&self, query: &str, account_id: Option<&str>, limit: usize) -> Result<Vec<SearchResult>> {
+    pub fn search_threads(&self, query: &str, account_id: Option<&AccountId>, limit: usize) -> Result<Vec<SearchResult>> {
         let Some(m) = build_match_expression(query) else { return Ok(Vec::new()) };
         let cap = limit.clamp(1, PAGE_MAX);
         self.read(|c| {
@@ -311,9 +311,9 @@ impl Db {
             }
             let ids = serde_json::to_string(&ranked.iter().map(|r| r.0).collect::<Vec<_>>())?;
             struct Hit {
-                account_id: String,
-                thread_key: String,
-                message_id_hdr: Option<String>,
+                account_id: AccountId,
+                thread_key: ThreadKey,
+                message_id_hdr: Option<MsgIdHeader>,
                 subject: String,
                 snippet: String,
             }
@@ -355,7 +355,7 @@ impl Db {
                 .iter()
                 .map(|(h, _)| ThreadRef { account_id: h.account_id.clone(), thread_key: h.thread_key.clone() })
                 .collect();
-            let mut by_ref: HashMap<(String, String), WireThread> = thread_summaries(c, &refs)?
+            let mut by_ref: HashMap<(AccountId, ThreadKey), WireThread> = thread_summaries(c, &refs)?
                 .into_iter()
                 .map(|t| ((t.account_id.clone(), t.thread_key.clone()), t))
                 .collect();
@@ -379,7 +379,7 @@ impl Db {
 
     /// Address book derived from correspondence: named senders, then named
     /// recipients, newest first, one entry per address; own addresses excluded
-    pub fn list_contacts(&self, account_id: Option<&str>) -> Result<Vec<WireContact>> {
+    pub fn list_contacts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireContact>> {
         self.read(|c| {
             let cap = CONTACTS_CAP as i64;
             let mut senders = c.prepare_cached(&format!(
@@ -436,7 +436,7 @@ impl Db {
     /// messages Gmail knows about
     pub fn resolve_thread_action(&self, r: &ThreadRef, action: ThreadAction) -> Result<Vec<ResolvedAction>> {
         struct Row {
-            gmail_id: String,
+            gmail_id: RemoteId,
             folder: Folder,
             seen: bool,
             flagged: bool,
@@ -447,7 +447,7 @@ impl Db {
                  WHERE account_id = ? AND thread_key = ? AND gmail_id IS NOT NULL",
             )?;
             let rows = stmt
-                .query_map([&r.account_id, &r.thread_key], |row| {
+                .query_map((&r.account_id, &r.thread_key), |row| {
                     Ok(Row {
                         gmail_id: row.get(0)?,
                         folder: row.get(1)?,
@@ -461,10 +461,10 @@ impl Db {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = |pick: &dyn Fn(&Row) -> bool| -> Vec<String> {
+        let ids = |pick: &dyn Fn(&Row) -> bool| -> Vec<RemoteId> {
             rows.iter().filter(|r| pick(r)).map(|r| r.gmail_id.clone()).collect()
         };
-        let non_empty = |action: MailAction, value: Option<bool>, gmail_ids: Vec<String>| {
+        let non_empty = |action: MailAction, value: Option<bool>, gmail_ids: Vec<RemoteId>| {
             if gmail_ids.is_empty() {
                 Vec::new()
             } else {

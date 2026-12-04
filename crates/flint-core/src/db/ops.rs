@@ -3,7 +3,7 @@
 //! operations already queued in the database must still drain.
 
 use super::Db;
-use crate::types::{MailAction, OpKind, OpState, WireOp};
+use crate::types::{AccountId, DraftId, MailAction, MsgIdHeader, OpId, OpKind, OpState, RemoteId, WireOp};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -14,20 +14,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpPayload {
     /// `{"gmailIds":[..],"action":"archive","value":null}`
-    Action { gmail_ids: Vec<String>, action: MailAction, value: Option<bool> },
+    Action { gmail_ids: Vec<RemoteId>, action: MailAction, value: Option<bool> },
     /// `{"messageIdHdr":".."}`
-    Send { message_id_hdr: String },
+    Send { message_id_hdr: MsgIdHeader },
     /// `{"messageIdHdr":".."}`
-    DraftPut { message_id_hdr: String },
+    DraftPut { message_id_hdr: MsgIdHeader },
     /// `{"messageIdHdr":"..","gmailDraftId":..,"gmailId":..}`, the first key
     /// left out when absent (a send cleaning up the draft it grew out of)
-    DraftDelete { message_id_hdr: Option<String>, gmail_draft_id: Option<String>, gmail_id: Option<String> },
+    DraftDelete { message_id_hdr: Option<MsgIdHeader>, gmail_draft_id: Option<DraftId>, gmail_id: Option<RemoteId> },
 }
 
 #[derive(Serialize, Deserialize)]
 struct ActionJson {
     #[serde(rename = "gmailIds", default)]
-    gmail_ids: Vec<String>,
+    gmail_ids: Vec<RemoteId>,
     action: MailAction,
     #[serde(default)]
     value: Option<bool>,
@@ -36,17 +36,17 @@ struct ActionJson {
 #[derive(Serialize, Deserialize)]
 struct HdrJson {
     #[serde(rename = "messageIdHdr")]
-    message_id_hdr: String,
+    message_id_hdr: MsgIdHeader,
 }
 
 #[derive(Serialize, Deserialize)]
 struct DraftDeleteJson {
     #[serde(rename = "messageIdHdr", default, skip_serializing_if = "Option::is_none")]
-    message_id_hdr: Option<String>,
+    message_id_hdr: Option<MsgIdHeader>,
     #[serde(rename = "gmailDraftId", default)]
-    gmail_draft_id: Option<String>,
+    gmail_draft_id: Option<DraftId>,
     #[serde(rename = "gmailId", default)]
-    gmail_id: Option<String>,
+    gmail_id: Option<RemoteId>,
 }
 
 impl OpPayload {
@@ -60,10 +60,10 @@ impl OpPayload {
     }
 
     /// The message a send or draft op is about
-    pub fn message_id_hdr(&self) -> Option<&str> {
+    pub fn message_id_hdr(&self) -> Option<&MsgIdHeader> {
         match self {
             OpPayload::Send { message_id_hdr } | OpPayload::DraftPut { message_id_hdr } => Some(message_id_hdr),
-            OpPayload::DraftDelete { message_id_hdr, .. } => message_id_hdr.as_deref(),
+            OpPayload::DraftDelete { message_id_hdr, .. } => message_id_hdr.as_ref(),
             OpPayload::Action { .. } => None,
         }
     }
@@ -105,8 +105,8 @@ impl OpPayload {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpRow {
-    pub id: i64,
-    pub account_id: String,
+    pub id: OpId,
+    pub account_id: AccountId,
     pub payload: OpPayload,
     pub state: OpState,
     pub attempts: u32,
@@ -140,8 +140,8 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
     let rows = stmt
         .query_map(p, |r| {
             Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
+                r.get::<_, OpId>(0)?,
+                r.get::<_, AccountId>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, OpState>(4)?,
@@ -172,7 +172,7 @@ fn query_ops(c: &Connection, tail: &str, p: impl rusqlite::Params) -> Result<Vec
 }
 
 impl Db {
-    pub fn enqueue_op(&self, account_id: &str, payload: &OpPayload, run_at: Option<i64>) -> Result<i64> {
+    pub fn enqueue_op(&self, account_id: &AccountId, payload: &OpPayload, run_at: Option<i64>) -> Result<OpId> {
         let now = self.now();
         let json = payload.to_json();
         self.write(|c| {
@@ -180,7 +180,7 @@ impl Db {
                 "INSERT INTO ops (account_id, kind, payload, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
                 params![account_id, payload.kind(), json, run_at.unwrap_or(now), now],
             )?;
-            Ok(c.last_insert_rowid())
+            Ok(OpId::new(c.last_insert_rowid()))
         })
     }
 
@@ -188,29 +188,29 @@ impl Db {
         self.read(|c| query_ops(c, "ORDER BY id", []))
     }
 
-    pub fn get_op(&self, id: i64) -> Result<Option<OpRow>> {
+    pub fn get_op(&self, id: OpId) -> Result<Option<OpRow>> {
         self.read(|c| Ok(query_ops(c, "WHERE id = ?", [id])?.into_iter().next()))
     }
 
     /// Ops for one message (send/draft ops carry messageIdHdr in their payload)
-    pub fn find_ops_for_message(&self, account_id: &str, hdr: &str) -> Result<Vec<OpRow>> {
+    pub fn find_ops_for_message(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<Vec<OpRow>> {
         self.read(|c| {
             query_ops(
                 c,
                 "WHERE account_id = ? AND json_extract(payload, '$.messageIdHdr') = ? ORDER BY id",
-                [account_id, hdr],
+                (account_id, hdr),
             )
         })
     }
 
-    pub fn delete_op(&self, id: i64) -> Result<()> {
+    pub fn delete_op(&self, id: OpId) -> Result<()> {
         self.write(|c| {
             c.execute("DELETE FROM ops WHERE id = ?", [id])?;
             Ok(())
         })
     }
 
-    pub fn delete_ops(&self, ids: &[i64]) -> Result<()> {
+    pub fn delete_ops(&self, ids: &[OpId]) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -223,7 +223,7 @@ impl Db {
         })
     }
 
-    pub fn mark_op_running(&self, id: i64) -> Result<()> {
+    pub fn mark_op_running(&self, id: OpId) -> Result<()> {
         self.write(|c| {
             c.execute("UPDATE ops SET state = 'running' WHERE id = ?", [id])?;
             Ok(())
@@ -231,7 +231,7 @@ impl Db {
     }
 
     /// A transient failure: stay pending, back off
-    pub fn defer_op(&self, id: i64, error: &str, next_attempt_at: i64) -> Result<()> {
+    pub fn defer_op(&self, id: OpId, error: &str, next_attempt_at: i64) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "UPDATE ops SET state = 'pending', attempts = attempts + 1, last_error = ?, next_attempt_at = ? WHERE id = ?",
@@ -242,7 +242,7 @@ impl Db {
     }
 
     /// A permanent failure: park until the user retries or discards
-    pub fn fail_op(&self, id: i64, error: &str) -> Result<()> {
+    pub fn fail_op(&self, id: OpId, error: &str) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "UPDATE ops SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?",
@@ -253,7 +253,7 @@ impl Db {
     }
 
     /// Put parked/deferred ops back on the front of the line (all when `ids` is None)
-    pub fn retry_ops(&self, ids: Option<&[i64]>) -> Result<()> {
+    pub fn retry_ops(&self, ids: Option<&[OpId]>) -> Result<()> {
         let now = self.now();
         match ids {
             Some(ids) => self.write_tx(|tx| {
@@ -285,7 +285,7 @@ impl Db {
     }
 
     /// Does this op still exist? (test aid)
-    pub fn has_op(&self, id: i64) -> Result<bool> {
+    pub fn has_op(&self, id: OpId) -> Result<bool> {
         self.read(|c| Ok(c.query_row("SELECT 1 FROM ops WHERE id = ?", [id], |_| Ok(())).optional()?.is_some()))
     }
 }

@@ -13,7 +13,10 @@ use crate::google::gmail::{GmailApi, GmailError};
 use crate::mime::{build_mime, OutgoingMail};
 use crate::notify::Notifier;
 use crate::sync::gmail_status;
-use crate::types::{Folder, LocalMessageInput, MailAction, Mailbox, MessageState, OpKind, OpState, WireOp};
+use crate::types::{
+    AccountId, DraftId, Folder, LocalMessageInput, MailAction, Mailbox, MessageState, MsgIdHeader, OpId, OpKind, OpState,
+    RemoteId, WireOp,
+};
 use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,10 +30,10 @@ const MAX_BACKOFF_MS: i64 = 5 * 60_000;
 const BASE_BACKOFF_MS: i64 = 5_000;
 const WAKE_DEBOUNCE: Duration = Duration::from_millis(50);
 
-pub type ApiFor = Arc<dyn Fn(&str) -> Result<Arc<dyn GmailApi>> + Send + Sync>;
+pub type ApiFor = Arc<dyn Fn(&AccountId) -> Result<Arc<dyn GmailApi>> + Send + Sync>;
 
-fn make_message_id() -> String {
-    format!("<{}@flint.local>", uuid::Uuid::new_v4())
+fn make_message_id() -> MsgIdHeader {
+    format!("<{}@flint.local>", uuid::Uuid::new_v4()).into()
 }
 
 fn backoff(attempts: u32) -> i64 {
@@ -85,7 +88,7 @@ impl Outbox {
     // ---------- intents ----------
 
     /// Mirror a label action locally and queue its writeback
-    pub fn apply_action(&self, account_id: &str, gmail_ids: &[String], action: MailAction, value: Option<bool>) -> Result<()> {
+    pub fn apply_action(&self, account_id: &AccountId, gmail_ids: &[RemoteId], action: MailAction, value: Option<bool>) -> Result<()> {
         if gmail_ids.is_empty() {
             return Ok(());
         }
@@ -96,13 +99,13 @@ impl Outbox {
         Ok(())
     }
 
-    fn own_mailbox(&self, account_id: &str) -> Result<Mailbox> {
+    fn own_mailbox(&self, account_id: &AccountId) -> Result<Mailbox> {
         let account = self.db.get_account(account_id)?.ok_or_else(|| anyhow!("Unknown account"))?;
         Ok(Mailbox { name: Some(account.name), address: account.email })
     }
 
     /// Store a draft locally and queue a push to Gmail Drafts (coalescing pending pushes)
-    pub fn save_draft(&self, input: &LocalMessageInput) -> Result<String> {
+    pub fn save_draft(&self, input: &LocalMessageInput) -> Result<MsgIdHeader> {
         let from = self.own_mailbox(&input.account_id)?;
         let hdr = input.message_id_hdr.clone().unwrap_or_else(make_message_id);
         let existing = match &input.message_id_hdr {
@@ -129,14 +132,14 @@ impl Outbox {
     }
 
     /// Delete a local message; if Gmail holds a draft for it, queue that delete too
-    pub fn delete_local(&self, account_id: &str, hdr: &str) -> Result<()> {
+    pub fn delete_local(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         let Some(local) = self.db.get_local_message(account_id, hdr)? else { return Ok(()) };
         self.drop_pending_ops_for(account_id, hdr)?;
         if local.gmail_draft_id.is_some() || (local.gmail_id.is_some() && local.state == MessageState::Draft) {
             self.db.enqueue_op(
                 account_id,
                 &OpPayload::DraftDelete {
-                    message_id_hdr: Some(hdr.to_string()),
+                    message_id_hdr: Some(hdr.clone()),
                     gmail_draft_id: local.gmail_draft_id.clone(),
                     gmail_id: local.gmail_id.clone(),
                 },
@@ -150,7 +153,7 @@ impl Outbox {
     }
 
     /// Persist an outgoing message and queue it to leave at `send_after`
-    pub fn queue_send(&self, input: &LocalMessageInput, send_after: i64) -> Result<String> {
+    pub fn queue_send(&self, input: &LocalMessageInput, send_after: i64) -> Result<MsgIdHeader> {
         let from = self.own_mailbox(&input.account_id)?;
         let hdr = input.message_id_hdr.clone().unwrap_or_else(make_message_id);
         let existing = match &input.message_id_hdr {
@@ -173,7 +176,7 @@ impl Outbox {
 
     /// Cancel a queued send; false once it is sending or sent. `as_draft`
     /// turns it back into a draft, otherwise it is deleted (toast Undo).
-    pub fn cancel_send(&self, account_id: &str, hdr: &str, as_draft: bool) -> Result<bool> {
+    pub fn cancel_send(&self, account_id: &AccountId, hdr: &MsgIdHeader, as_draft: bool) -> Result<bool> {
         let Some(local) = self.db.get_local_message(account_id, hdr)? else { return Ok(false) };
         if local.state != MessageState::Queued && local.state != MessageState::Failed {
             return Ok(false);
@@ -195,7 +198,7 @@ impl Outbox {
                     ..Default::default()
                 },
             )?;
-            self.db.enqueue_op(account_id, &OpPayload::DraftPut { message_id_hdr: hdr.to_string() }, None)?;
+            self.db.enqueue_op(account_id, &OpPayload::DraftPut { message_id_hdr: hdr.clone() }, None)?;
         } else {
             self.db.delete_local_message(account_id, hdr)?;
         }
@@ -214,12 +217,12 @@ impl Outbox {
     }
 
     /// Put a failed send back in the queue
-    pub fn retry_send(&self, account_id: &str, hdr: &str) -> Result<()> {
+    pub fn retry_send(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         let Some(local) = self.db.get_local_message(account_id, hdr)? else { return Ok(()) };
         if local.state != MessageState::Failed {
             return Ok(());
         }
-        let ops: Vec<i64> = self
+        let ops: Vec<OpId> = self
             .db
             .find_ops_for_message(account_id, hdr)?
             .into_iter()
@@ -227,7 +230,7 @@ impl Outbox {
             .map(|op| op.id)
             .collect();
         if ops.is_empty() {
-            self.db.enqueue_op(account_id, &OpPayload::Send { message_id_hdr: hdr.to_string() }, None)?;
+            self.db.enqueue_op(account_id, &OpPayload::Send { message_id_hdr: hdr.clone() }, None)?;
         } else {
             self.db.retry_ops(Some(&ops))?;
         }
@@ -257,7 +260,7 @@ impl Outbox {
             .collect())
     }
 
-    pub fn retry(&self, ids: Option<&[i64]>) -> Result<()> {
+    pub fn retry(&self, ids: Option<&[OpId]>) -> Result<()> {
         self.db.retry_ops(ids)?;
         self.changed();
         self.kick(0);
@@ -266,14 +269,14 @@ impl Outbox {
 
     /// Discard ops and put the affected messages back the way Gmail has
     /// them. Sends are kept as drafts so nothing the user wrote is lost.
-    pub async fn discard(&self, ids: Option<&[i64]>) -> Result<()> {
+    pub async fn discard(&self, ids: Option<&[OpId]>) -> Result<()> {
         let ops: Vec<OpRow> = self
             .db
             .list_ops()?
             .into_iter()
             .filter(|op| ids.is_none_or(|ids| ids.contains(&op.id)) && op.state != OpState::Running)
             .collect();
-        let mut refetch: Vec<(String, Vec<String>)> = Vec::new();
+        let mut refetch: Vec<(AccountId, Vec<RemoteId>)> = Vec::new();
         let draft_patch = LocalPatch {
             state: Some(MessageState::Draft),
             folder: Some(Folder::Drafts),
@@ -340,8 +343,8 @@ impl Outbox {
         Ok(())
     }
 
-    fn drop_pending_ops_for(&self, account_id: &str, hdr: &str) -> Result<()> {
-        let ids: Vec<i64> = self
+    fn drop_pending_ops_for(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
+        let ids: Vec<OpId> = self
             .db
             .find_ops_for_message(account_id, hdr)?
             .into_iter()
@@ -395,6 +398,7 @@ impl Outbox {
             .await;
             match found {
                 Ok(Some(gmail_id)) => {
+                    let gmail_id = RemoteId::from(gmail_id);
                     self.db.set_local_state(
                         &op.account_id,
                         &hdr,
@@ -473,15 +477,15 @@ impl Outbox {
         while ran_any {
             ran_any = false;
             let now = self.db.now();
-            let mut order: Vec<String> = Vec::new();
-            let mut by_account: HashMap<String, Vec<OpRow>> = HashMap::new();
+            let mut order: Vec<AccountId> = Vec::new();
+            let mut by_account: HashMap<AccountId, Vec<OpRow>> = HashMap::new();
             for op in self.db.list_ops()? {
                 if !by_account.contains_key(&op.account_id) {
                     order.push(op.account_id.clone());
                 }
                 by_account.entry(op.account_id.clone()).or_default().push(op);
             }
-            let mut known: HashSet<String> = HashSet::new();
+            let mut known: HashSet<AccountId> = HashSet::new();
             for account_id in order {
                 let ops = by_account.remove(&account_id).unwrap_or_default();
                 if !known.contains(&account_id) {
@@ -525,7 +529,7 @@ impl Outbox {
             OpPayload::Send { message_id_hdr } => self.run_send(op, message_id_hdr).await,
             OpPayload::DraftPut { message_id_hdr } => self.run_draft_put(&op.account_id, message_id_hdr).await,
             OpPayload::DraftDelete { gmail_draft_id, gmail_id, .. } => {
-                self.run_draft_delete(&op.account_id, gmail_draft_id.clone(), gmail_id.as_deref()).await
+                self.run_draft_delete(&op.account_id, gmail_draft_id.clone(), gmail_id.as_ref()).await
             }
         };
         match res {
@@ -538,7 +542,7 @@ impl Outbox {
                 let text = error_text(&e);
                 let kind = op.kind();
                 let send_hdr = match &op.payload {
-                    OpPayload::Send { message_id_hdr } => Some(message_id_hdr.as_str()),
+                    OpPayload::Send { message_id_hdr } => Some(message_id_hdr),
                     _ => None,
                 };
                 if is_transient(&e) {
@@ -576,9 +580,11 @@ impl Outbox {
         }
     }
 
-    async fn run_action(&self, account_id: &str, ids: &[String], action: MailAction, value: bool) -> Result<()> {
+    async fn run_action(&self, account_id: &AccountId, ids: &[RemoteId], action: MailAction, value: bool) -> Result<()> {
         let api = (self.api_for)(account_id)?;
         let api = api.as_ref();
+        let ids: Vec<String> = ids.iter().map(RemoteId::to_string).collect();
+        let ids = ids.as_slice();
         match action {
             MailAction::Seen => {
                 if value {
@@ -618,7 +624,7 @@ impl Outbox {
         Ok(())
     }
 
-    async fn run_send(&self, op: &OpRow, hdr: &str) -> Result<()> {
+    async fn run_send(&self, op: &OpRow, hdr: &MsgIdHeader) -> Result<()> {
         let Some(local) = self.db.get_local_message(&op.account_id, hdr)? else {
             return Ok(()); // deleted meanwhile
         };
@@ -636,26 +642,27 @@ impl Outbox {
                     hdr,
                     &LocalPatch {
                         state: Some(MessageState::Sent),
-                        gmail_id: Some(Some(already.clone())),
+                        gmail_id: Some(Some(already.as_str().into())),
                         send_after: Some(None),
                         send_error: Some(None),
                         ..Default::default()
                     },
                 )?;
-                self.read_back(&op.account_id, &already).await;
+                self.read_back(&op.account_id, &already.into()).await;
                 return Ok(());
             }
         }
         let raw = self.build_raw(&local)?;
         let sent = api.send(&raw, local.thread_id.as_deref()).await?;
         // Gmail accepted it: that is the moment it counts as sent
-        let thread = if sent.thread_id.is_empty() { local.thread_id.clone() } else { Some(sent.thread_id.clone()) };
+        let thread = if sent.thread_id.is_empty() { local.thread_id.clone() } else { Some(sent.thread_id.as_str().into()) };
+        let sent_id = RemoteId::from(sent.id);
         self.db.set_local_state(
             &op.account_id,
             hdr,
             &LocalPatch {
                 state: Some(MessageState::Sent),
-                gmail_id: Some(Some(sent.id.clone())),
+                gmail_id: Some(Some(sent_id.clone())),
                 thread_id: Some(thread),
                 send_after: Some(None),
                 send_error: Some(None),
@@ -677,7 +684,7 @@ impl Outbox {
                 None,
             )?;
         }
-        self.read_back(&op.account_id, &sent.id).await;
+        self.read_back(&op.account_id, &sent_id).await;
         Ok(())
     }
 
@@ -690,14 +697,14 @@ impl Outbox {
             subject: local.subject.clone(),
             text: local.body_text.clone(),
             html: local.body_html.clone(),
-            in_reply_to: local.in_reply_to.clone(),
-            references: local.references.clone(),
-            message_id: Some(local.message_id_hdr.clone()),
+            in_reply_to: local.in_reply_to.as_ref().map(MsgIdHeader::to_string),
+            references: local.references.iter().map(MsgIdHeader::to_string).collect(),
+            message_id: Some(local.message_id_hdr.to_string()),
         })
     }
 
     /// Best-effort refresh of the synced copy; delta sync catches it otherwise
-    async fn read_back(&self, account_id: &str, gmail_id: &str) {
+    async fn read_back(&self, account_id: &AccountId, gmail_id: &RemoteId) {
         let res: Result<()> = async {
             let api = (self.api_for)(account_id)?;
             if let Some(p) = api.get_message(gmail_id).await? {
@@ -711,7 +718,7 @@ impl Outbox {
         }
     }
 
-    async fn run_draft_put(&self, account_id: &str, hdr: &str) -> Result<()> {
+    async fn run_draft_put(&self, account_id: &AccountId, hdr: &MsgIdHeader) -> Result<()> {
         let local = match self.db.get_local_message(account_id, hdr)? {
             Some(l) if l.state == MessageState::Draft => l,
             _ => return Ok(()), // deleted or sent meanwhile
@@ -722,20 +729,20 @@ impl Outbox {
         // A draft that arrived via sync has a message id but no draft id yet
         if draft_id.is_none() {
             if let Some(g) = &local.gmail_id {
-                draft_id = api.find_draft_id_for_message(g).await?;
+                draft_id = api.find_draft_id_for_message(g).await?.map(DraftId::from);
             }
         }
         let res = match &draft_id {
             Some(d) => api.update_draft(d, &raw, local.thread_id.as_deref()).await?,
             None => api.create_draft(&raw, local.thread_id.as_deref()).await?,
         };
-        let thread = if res.thread_id.is_empty() { local.thread_id.clone() } else { Some(res.thread_id) };
+        let thread = if res.thread_id.is_empty() { local.thread_id.clone() } else { Some(res.thread_id.into()) };
         self.db.set_local_state(
             account_id,
             hdr,
             &LocalPatch {
-                gmail_draft_id: Some(Some(res.draft_id)),
-                gmail_id: Some((!res.message_id.is_empty()).then_some(res.message_id)),
+                gmail_draft_id: Some(Some(res.draft_id.into())),
+                gmail_id: Some((!res.message_id.is_empty()).then(|| res.message_id.into())),
                 thread_id: Some(thread),
                 ..Default::default()
             },
@@ -743,11 +750,11 @@ impl Outbox {
         Ok(())
     }
 
-    async fn run_draft_delete(&self, account_id: &str, mut draft_id: Option<String>, gmail_id: Option<&str>) -> Result<()> {
+    async fn run_draft_delete(&self, account_id: &AccountId, mut draft_id: Option<DraftId>, gmail_id: Option<&RemoteId>) -> Result<()> {
         let api = (self.api_for)(account_id)?;
         if draft_id.is_none() {
             if let Some(g) = gmail_id {
-                draft_id = api.find_draft_id_for_message(g).await?;
+                draft_id = api.find_draft_id_for_message(g).await?.map(DraftId::from);
             }
         }
         if let Some(d) = draft_id {

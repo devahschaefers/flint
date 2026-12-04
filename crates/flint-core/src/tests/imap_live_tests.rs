@@ -187,7 +187,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     assert_eq!(big.body_text.trim(), "Here are the slides, grüße.");
 
     // ---- attachments: recorded from BODYSTRUCTURE, downloaded on demand ----
-    let wire = |m: &WireMessage| t.db().get_message_wire(&id, m.gmail_id.as_deref().unwrap()).unwrap().unwrap();
+    let wire = |m: &WireMessage| t.db().get_message_wire(&id, &RemoteId::from(m.gmail_id.as_deref().unwrap())).unwrap().unwrap();
     let big_files = wire(big);
     assert_eq!(big_files.file_attachments().map(|a| a.filename.as_str()).collect::<Vec<_>>(), vec!["deck.pdf"]);
     assert!(wire(root).attachments_known && wire(root).attachments.is_empty());
@@ -256,7 +256,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     drain();
 
     // ---- drafts: saved, replaced, deleted ----
-    let draft_input = |text: &str, hdr: Option<String>| LocalMessageInput {
+    let draft_input = |text: &str, hdr: Option<MsgIdHeader>| LocalMessageInput {
         account_id: id.clone(),
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
@@ -285,7 +285,7 @@ fn imap_live_add_backfill_act_send_and_delta() {
     let ms = messages(&t, &id);
     let root = by_hdr(&ms, "<root@test>").clone();
     // Written as a draft first (pushed to Drafts), then sent from it
-    let reply_input = |hdr: Option<String>| LocalMessageInput {
+    let reply_input = |hdr: Option<MsgIdHeader>| LocalMessageInput {
         account_id: id.clone(),
         message_id_hdr: hdr,
         to: vec![mb(&friend)],
@@ -310,12 +310,12 @@ fn imap_live_add_backfill_act_send_and_delta() {
     assert_eq!(sent.folder, Folder::Sent);
     assert_eq!(sent.thread_key, root.thread_key, "the reply joins the conversation");
     let state = rt().block_on(server_state(&mut probe));
-    assert_eq!(ids_in_state(&state, "Sent Messages"), vec![sent_hdr.clone()]);
+    assert_eq!(ids_in_state(&state, "Sent Messages"), vec![sent_hdr.to_string()]);
     assert!(flags_of_state(&state, "INBOX", "<root@test>").contains(&"Answered".to_string()));
     assert!(state["Drafts"].is_empty(), "the draft it was sent from is gone: {state:?}");
     let mut friend_probe = rt().block_on(conn::connect(&friend_cfg, &friend, PASSWORD)).unwrap();
     let friend_state = rt().block_on(server_state(&mut friend_probe));
-    assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.clone()]);
+    assert_eq!(ids_in_state(&friend_state, "INBOX"), vec![sent_hdr.to_string()]);
 
     // ---- changes made elsewhere arrive with the next delta ----
     deliver(raw_mail(

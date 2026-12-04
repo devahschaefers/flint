@@ -216,8 +216,8 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn make_message_id() -> String {
-    format!("<{}@flint.local>", uuid::Uuid::new_v4())
+pub fn make_message_id() -> MsgIdHeader {
+    format!("<{}@flint.local>", uuid::Uuid::new_v4()).into()
 }
 
 pub struct FlintApp {
@@ -237,7 +237,7 @@ pub struct FlintApp {
     pub prev_view: Option<Screen>,
     pub popover: Option<Popover>,
     /// None = every account
-    pub active_account: Option<String>,
+    pub active_account: Option<AccountId>,
     pub accounts: Vec<WireAccount>,
     pub mail_version: u64,
     pub contacts: Rc<Contacts>,
@@ -359,7 +359,7 @@ impl FlintApp {
         !self.accounts.is_empty()
     }
 
-    pub fn scope(&self) -> Option<String> {
+    pub fn scope(&self) -> Option<AccountId> {
         self.active_account.clone()
     }
 
@@ -369,8 +369,8 @@ impl FlintApp {
         self.accounts.iter().any(|a| address_key(&a.email) == key)
     }
 
-    pub fn account(&self, id: &str) -> Option<&WireAccount> {
-        self.accounts.iter().find(|a| a.id == id)
+    pub fn account(&self, id: &AccountId) -> Option<&WireAccount> {
+        self.accounts.iter().find(|a| a.id == *id)
     }
 
     // ---------- background plumbing ----------
@@ -478,7 +478,7 @@ impl FlintApp {
             move |engine| {
                 let store = engine.store();
                 Ok::<_, anyhow::Error>((
-                    store.list_contacts(scope.as_deref())?,
+                    store.list_contacts(scope.as_ref())?,
                     engine.list_outbox()?,
                     store.unread_counts()?,
                 ))
@@ -555,10 +555,10 @@ impl FlintApp {
                     move |engine| -> anyhow::Result<ListLoad> {
                         let store = engine.store();
                         if is_drafts {
-                            return Ok((None, Vec::new(), None, store.list_drafts(scope.as_deref())?));
+                            return Ok((None, Vec::new(), None, store.list_drafts(scope.as_ref())?));
                         }
                         let overview = if is_inbox {
-                            Some(store.inbox_overview(scope.as_deref(), include_archived)?)
+                            Some(store.inbox_overview(scope.as_ref(), include_archived)?)
                         } else {
                             None
                         };
@@ -779,7 +779,7 @@ impl FlintApp {
         cx.notify();
     }
 
-    pub fn set_account(&mut self, account: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_account(&mut self, account: Option<AccountId>, window: &mut Window, cx: &mut Context<Self>) {
         self.active_account = account;
         self.popover = None;
         self.saved_list = None; // its rows belong to the previous account
@@ -1077,7 +1077,7 @@ impl FlintApp {
         self.show_toast("All done", Some(undo), cx);
     }
 
-    pub fn delete_draft(&mut self, account_id: String, hdr: String, cx: &mut Context<Self>) {
+    pub fn delete_draft(&mut self, account_id: AccountId, hdr: MsgIdHeader, cx: &mut Context<Self>) {
         self.run(cx, "delete draft", move |engine| engine.delete_local(&account_id, &hdr));
     }
 
@@ -1104,7 +1104,7 @@ impl FlintApp {
         thread: &[WireMessage],
         markdown: &str,
         cx: &mut Context<Self>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(AccountId, MsgIdHeader)> {
         if markdown.trim().is_empty() || !self.connected() {
             return None;
         }
@@ -1151,7 +1151,7 @@ impl FlintApp {
         Some((account_id, hdr))
     }
 
-    pub fn unsend(&mut self, account_id: String, hdr: String, cx: &mut Context<Self>) {
+    pub fn unsend(&mut self, account_id: AccountId, hdr: MsgIdHeader, cx: &mut Context<Self>) {
         self.run(cx, "undo send", move |engine| engine.cancel_send(&account_id, &hdr, false).map(|_| ()));
     }
 
@@ -1185,7 +1185,7 @@ impl FlintApp {
         to: &str,
         subject: &str,
         markdown: &str,
-        account_id: &str,
+        account_id: &AccountId,
         existing: Option<&WireMessage>,
         with_signature: bool,
     ) -> Option<LocalMessageInput> {
@@ -1413,7 +1413,7 @@ const HIDDEN_PAGES_MAX: usize = 40;
 #[derive(Clone)]
 struct Sweep {
     id: u64,
-    account: Option<String>,
+    account: Option<AccountId>,
     rule: SweepRule,
     /// `list_seq` when the write landed, as for `hidden`
     landed: Option<u64>,

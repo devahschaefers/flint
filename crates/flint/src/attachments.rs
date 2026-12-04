@@ -14,7 +14,7 @@ use crate::theme::*;
 use crate::views::widgets::spinner;
 use crate::zoom::px;
 use flint_core::attachments::{error_text, find_by_cid, format_size, is_executable};
-use flint_core::{Attachment, Engine, WireMessage};
+use flint_core::{AccountId, Attachment, Engine, RemoteId, WireMessage};
 use flint_html::Fetcher;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 /// One attachment of one message
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AttKey {
-    pub account_id: String,
-    pub gmail_id: String,
+    pub account_id: AccountId,
+    pub gmail_id: RemoteId,
     pub idx: u32,
 }
 
@@ -52,8 +52,8 @@ enum Then {
 /// A message's parts, for answering the `cid:` URLs of its body
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageParts {
-    pub account_id: String,
-    pub gmail_id: String,
+    pub account_id: AccountId,
+    pub gmail_id: RemoteId,
     pub attachments: Vec<Attachment>,
 }
 

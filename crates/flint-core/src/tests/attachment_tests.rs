@@ -35,7 +35,7 @@ fn unknown(id: &str, date_ms: i64) -> ParsedMessage {
 }
 
 fn thread(t: &TestDb, key: &str) -> Vec<WireMessage> {
-    t.db().query_thread(A, key).unwrap()
+    t.db().query_thread(&A.into(), &key.into()).unwrap()
 }
 
 fn setup() -> TestDb {
@@ -52,7 +52,7 @@ fn attachments_are_stored_with_the_message_and_read_back_with_the_thread() {
     let html = r#"<p>See the chart <img src="cid:chart@x"></p>"#;
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage {
                     body_html: Some(html.into()),
@@ -81,8 +81,8 @@ fn attachments_are_stored_with_the_message_and_read_back_with_the_thread() {
             limit: 10,
         })
         .unwrap();
-    let clip: Vec<(String, bool)> = page.threads.iter().map(|t| (t.thread_key.clone(), t.has_attachments)).collect();
-    assert_eq!(clip, vec![("T2".to_string(), false), ("T1".to_string(), true)]);
+    let clip: Vec<(ThreadKey, bool)> = page.threads.iter().map(|t| (t.thread_key.clone(), t.has_attachments)).collect();
+    assert_eq!(clip, vec![("T2".into(), false), ("T1".into(), true)]);
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn an_inline_image_alone_puts_no_paperclip_on_the_list() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[ParsedMessage {
                 body_html: Some(r#"<img src="cid:logo">"#.into()),
                 attachments: Some(vec![image("logo", true)]),
@@ -114,14 +114,14 @@ fn an_inline_image_alone_puts_no_paperclip_on_the_list() {
 fn inline_is_settled_against_the_stored_html() {
     let t = setup();
     t.db()
-        .upsert_messages(A, &[ParsedMessage { body_html: Some(r#"<img src="cid:Shown%40x">"#.into()), ..in_thread("g1", "T1", 1) }])
+        .upsert_messages(&A.into(), &[ParsedMessage { body_html: Some(r#"<img src="cid:Shown%40x">"#.into()), ..in_thread("g1", "T1", 1) }])
         .unwrap();
     // The fill only has the structure: one guess is wrong each way
-    let ok = t.db().set_attachments(A, "g1", &[image("<shown@x>", false), image("unshown@x", true)]).unwrap();
+    let ok = t.db().set_attachments(&A.into(), &"g1".into(), &[image("<shown@x>", false), image("unshown@x", true)]).unwrap();
     assert!(ok);
-    let atts = t.db().message_attachments(A, "g1").unwrap();
+    let atts = t.db().message_attachments(&A.into(), &"g1".into()).unwrap();
     assert_eq!(atts.iter().map(|a| a.inline).collect::<Vec<_>>(), vec![true, false]);
-    assert!(!t.db().set_attachments(A, "nope", &[]).unwrap());
+    assert!(!t.db().set_attachments(&A.into(), &"nope".into(), &[]).unwrap());
 }
 
 #[test]
@@ -133,24 +133,24 @@ fn guesses_stand_until_the_body_arrives_then_the_full_fetch_decides() {
         attachments: Some(vec![image("a", true)]),
         ..in_thread("g1", "T1", 1)
     };
-    t.db().upsert_messages(A, &[metadata]).unwrap();
-    assert!(t.db().message_attachments(A, "g1").unwrap()[0].inline);
+    t.db().upsert_messages(&A.into(), &[metadata]).unwrap();
+    assert!(t.db().message_attachments(&A.into(), &"g1".into()).unwrap()[0].inline);
     // The body never references it: it is a file after all
     let full = ParsedMessage { body_html: Some("<p>no images</p>".into()), attachments: Some(vec![image("a", false)]), ..in_thread("g1", "T1", 1) };
-    t.db().upsert_messages(A, &[full]).unwrap();
-    assert!(!t.db().message_attachments(A, "g1").unwrap()[0].inline);
+    t.db().upsert_messages(&A.into(), &[full]).unwrap();
+    assert!(!t.db().message_attachments(&A.into(), &"g1".into()).unwrap()[0].inline);
 }
 
 #[test]
 fn a_fetch_without_parts_leaves_known_attachments_alone_and_a_refetch_replaces_them() {
     let t = setup();
     t.db()
-        .upsert_messages(A, &[ParsedMessage { attachments: Some(vec![att("a.pdf", "application/pdf"), att("b.pdf", "application/pdf")]), ..rec("g1") }])
+        .upsert_messages(&A.into(), &[ParsedMessage { attachments: Some(vec![att("a.pdf", "application/pdf"), att("b.pdf", "application/pdf")]), ..rec("g1") }])
         .unwrap();
-    t.db().upsert_messages(A, &[ParsedMessage { attachments: None, seen: true, ..rec("g1") }]).unwrap();
-    assert_eq!(t.db().message_attachments(A, "g1").unwrap().len(), 2);
-    t.db().upsert_messages(A, &[ParsedMessage { attachments: Some(vec![att("c.pdf", "application/pdf")]), ..rec("g1") }]).unwrap();
-    let atts = t.db().message_attachments(A, "g1").unwrap();
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { attachments: None, seen: true, ..rec("g1") }]).unwrap();
+    assert_eq!(t.db().message_attachments(&A.into(), &"g1".into()).unwrap().len(), 2);
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { attachments: Some(vec![att("c.pdf", "application/pdf")]), ..rec("g1") }]).unwrap();
+    let atts = t.db().message_attachments(&A.into(), &"g1".into()).unwrap();
     assert_eq!(atts.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>(), vec!["c.pdf"]);
 }
 
@@ -163,7 +163,7 @@ fn deleting_a_message_or_its_account_deletes_its_attachments() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 ParsedMessage { attachments: Some(vec![att("a.pdf", "application/pdf")]), ..rec("g1") },
                 ParsedMessage { attachments: Some(vec![att("b.pdf", "application/pdf")]), ..rec("g2") },
@@ -171,9 +171,9 @@ fn deleting_a_message_or_its_account_deletes_its_attachments() {
         )
         .unwrap();
     assert_eq!(attachment_rows(&t.path()), 2);
-    t.db().delete_message(A, "g1").unwrap();
+    t.db().delete_message(&A.into(), &"g1".into()).unwrap();
     assert_eq!(attachment_rows(&t.path()), 1);
-    t.db().delete_account(A).unwrap();
+    t.db().delete_account(&A.into()).unwrap();
     assert_eq!(attachment_rows(&t.path()), 0);
 }
 
@@ -181,8 +181,8 @@ fn deleting_a_message_or_its_account_deletes_its_attachments() {
 fn local_mail_counts_as_known() {
     let t = setup();
     let li = LocalMessageInput { account_id: A.into(), subject: "s".into(), text: "t".into(), ..Default::default() };
-    t.db().put_local_message(&li, "<d@flint.local>", &mbox(None, "me@example.com"), MessageState::Draft, Folder::Drafts, None).unwrap();
-    let m = t.db().get_message_wire_by_hdr(A, "<d@flint.local>").unwrap().unwrap();
+    t.db().put_local_message(&li, &"<d@flint.local>".into(), &mbox(None, "me@example.com"), MessageState::Draft, Folder::Drafts, None).unwrap();
+    let m = t.db().get_message_wire_by_hdr(&A.into(), &"<d@flint.local>".into()).unwrap().unwrap();
     assert!(m.attachments_known);
 }
 
@@ -191,7 +191,7 @@ fn unknown_attachments_are_listed_newest_first_and_wait_for_bodies() {
     let t = setup();
     t.db()
         .upsert_messages(
-            A,
+            &A.into(),
             &[
                 unknown("old", 1),
                 unknown("new", 3),
@@ -201,12 +201,12 @@ fn unknown_attachments_are_listed_newest_first_and_wait_for_bodies() {
             ],
         )
         .unwrap();
-    assert_eq!(t.db().list_unknown_attachment_ids(A, 10).unwrap(), strings(&["new", "mid", "old"]));
-    assert_eq!(t.db().list_unknown_attachment_ids(A, 2).unwrap(), strings(&["new", "mid"]));
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), 3);
-    t.db().mark_attachments_none(A, "new").unwrap();
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), 2);
-    let m = t.db().get_message_wire(A, "new").unwrap().unwrap();
+    assert_eq!(t.db().list_unknown_attachment_ids(&A.into(), 10).unwrap(), strings(&["new", "mid", "old"]));
+    assert_eq!(t.db().list_unknown_attachment_ids(&A.into(), 2).unwrap(), strings(&["new", "mid"]));
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 3);
+    t.db().mark_attachments_none(&A.into(), &"new".into()).unwrap();
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 2);
+    let m = t.db().get_message_wire(&A.into(), &"new".into()).unwrap().unwrap();
     assert!(m.attachments_known && m.attachments.is_empty());
 }
 
@@ -254,8 +254,8 @@ fn v5_migration_marks_stored_mail_unknown_without_rewriting_the_file() {
     // Nothing rewritten, so no VACUUM: the free pages the downgrade left are still there
     let free_after: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap();
     assert!(free_before > 0 && free_after > 0, "{free_before} → {free_after}");
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), n);
-    assert_eq!(t.db().list_unknown_attachment_ids(A, 2).unwrap(), strings(&["g22999", "g22998"]));
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), n);
+    assert_eq!(t.db().list_unknown_attachment_ids(&A.into(), 2).unwrap(), strings(&["g22999", "g22998"]));
     // The fill's query reads the partial index, not the table
     let plan: String = c
         .query_row(
@@ -291,7 +291,7 @@ fn listed_ids(api: &FakeGmail) -> Vec<Vec<String>> {
 #[tokio::test]
 async fn the_fill_records_parts_for_mail_stored_without_them_newest_first() {
     let (t, api, sync) = sync_setup();
-    t.db().upsert_messages(A, &[unknown("g1", 1), unknown("g2", 3), unknown("g3", 2), rec("known")]).unwrap();
+    t.db().upsert_messages(&A.into(), &[unknown("g1", 1), unknown("g2", 3), unknown("g3", 2), rec("known")]).unwrap();
     api.script(|s| {
         s.list_attachments = Some(Box::new(|ids: Vec<String>| {
             Ok(ids
@@ -304,16 +304,16 @@ async fn the_fill_records_parts_for_mail_stored_without_them_newest_first() {
                 .collect())
         }))
     });
-    sync.attachment_fill_loop(A).await.unwrap();
+    sync.attachment_fill_loop(&A.into()).await.unwrap();
     assert_eq!(listed_ids(&api), vec![strings(&["g2", "g3", "g1"])]);
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), 0);
-    assert_eq!(t.db().message_attachments(A, "g2").unwrap()[0].filename, "deck.pdf");
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 0);
+    assert_eq!(t.db().message_attachments(&A.into(), &"g2".into()).unwrap()[0].filename, "deck.pdf");
     for id in ["g1", "g3"] {
-        let m = t.db().get_message_wire(A, id).unwrap().unwrap();
+        let m = t.db().get_message_wire(&A.into(), &id.into()).unwrap().unwrap();
         assert!(m.attachments_known && m.attachments.is_empty(), "{id}");
     }
     // Nothing is fetched twice, and no bodies are fetched at all
-    sync.attachment_fill_loop(A).await.unwrap();
+    sync.attachment_fill_loop(&A.into()).await.unwrap();
     assert_eq!(api.count("listAttachments"), 1);
     assert_eq!(api.count("getMessage"), 0);
 }
@@ -321,22 +321,22 @@ async fn the_fill_records_parts_for_mail_stored_without_them_newest_first() {
 #[tokio::test]
 async fn the_fill_stops_on_an_error_and_leaves_the_rest_for_later() {
     let (t, api, sync) = sync_setup();
-    t.db().upsert_messages(A, &[unknown("g1", 1)]).unwrap();
+    t.db().upsert_messages(&A.into(), &[unknown("g1", 1)]).unwrap();
     api.script(|s| s.list_attachments = reject(0, "offline"));
-    assert!(sync.attachment_fill_loop(A).await.is_err());
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), 1);
+    assert!(sync.attachment_fill_loop(&A.into()).await.is_err());
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 1);
     // It starts again (and finishes) once the server answers
     api.script(|s| s.list_attachments = None);
-    sync.start_attachment_fill(A);
+    sync.start_attachment_fill(&A.into());
     for _ in 0..400 {
         if !sync.attachment_filling.lock().unwrap().contains(A) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(t.db().count_unknown_attachments(A).unwrap(), 0);
+    assert_eq!(t.db().count_unknown_attachments(&A.into()).unwrap(), 0);
     // Nothing left: it does not start
-    sync.start_attachment_fill(A);
+    sync.start_attachment_fill(&A.into());
     assert!(!sync.attachment_filling.lock().unwrap().contains(A));
 }
 
@@ -344,14 +344,14 @@ async fn the_fill_stops_on_an_error_and_leaves_the_rest_for_later() {
 async fn opening_a_thread_fills_its_attachments_first() {
     let (t, api, sync) = sync_setup();
     t.db()
-        .upsert_messages(A, &[ParsedMessage { attachments: None, ..in_thread("g1", "T", 1) }, unknown("elsewhere", 2), in_thread("g2", "T", 3)])
+        .upsert_messages(&A.into(), &[ParsedMessage { attachments: None, ..in_thread("g1", "T", 1) }, unknown("elsewhere", 2), in_thread("g2", "T", 3)])
         .unwrap();
     api.script(|s| s.list_attachments = Some(Box::new(|ids: Vec<String>| Ok(ids.iter().map(|_| Some(vec![att("a.pdf", "application/pdf")])).collect()))));
-    assert!(sync.ensure_bodies(A, "T").await.unwrap());
+    assert!(sync.ensure_bodies(&A.into(), &"T".into()).await.unwrap());
     assert_eq!(listed_ids(&api), vec![strings(&["g1"])]);
-    assert_eq!(t.db().message_attachments(A, "g1").unwrap().len(), 1);
+    assert_eq!(t.db().message_attachments(&A.into(), &"g1".into()).unwrap().len(), 1);
     // Known now: a second open asks for nothing
-    assert!(!sync.ensure_bodies(A, "T").await.unwrap());
+    assert!(!sync.ensure_bodies(&A.into(), &"T".into()).await.unwrap());
     assert_eq!(api.count("listAttachments"), 1);
 }
 
@@ -359,7 +359,7 @@ async fn opening_a_thread_fills_its_attachments_first() {
 async fn a_stale_attachment_id_is_refreshed_and_tried_again() {
     let (t, api, sync) = sync_setup();
     let stale = Attachment { fetch_id: Some("old".into()), part_id: "0.1".into(), ..att("plan.pdf", "application/pdf") };
-    t.db().upsert_messages(A, &[ParsedMessage { attachments: Some(vec![stale.clone()]), ..rec("g1") }]).unwrap();
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { attachments: Some(vec![stale.clone()]), ..rec("g1") }]).unwrap();
     api.script(|s| {
         s.get_attachment = Some(Box::new(|(_, a): (String, Attachment)| match a.fetch_id.as_deref() {
             Some("new") => Ok(b"%PDF-1.7".to_vec()),
@@ -372,11 +372,11 @@ async fn a_stale_attachment_id_is_refreshed_and_tried_again() {
             ])])
         }));
     });
-    let bytes = sync.fetch_attachment(A, "g1", &stale).await.unwrap();
+    let bytes = sync.fetch_attachment(&A.into(), &"g1".into(), &stale).await.unwrap();
     assert_eq!(bytes, b"%PDF-1.7");
     assert_eq!(api.called(), vec!["getAttachment", "listAttachments", "getAttachment"]);
     // The fresh ids are kept for next time
-    let stored = t.db().message_attachments(A, "g1").unwrap();
+    let stored = t.db().message_attachments(&A.into(), &"g1".into()).unwrap();
     assert_eq!(stored.iter().map(|a| a.fetch_id.as_deref()).collect::<Vec<_>>(), vec![Some("other"), Some("new")]);
 }
 
@@ -384,16 +384,16 @@ async fn a_stale_attachment_id_is_refreshed_and_tried_again() {
 async fn a_message_gone_from_the_server_says_so() {
     let (t, api, sync) = sync_setup();
     let a = att("plan.pdf", "application/pdf");
-    t.db().upsert_messages(A, &[ParsedMessage { attachments: Some(vec![a.clone()]), ..rec("g1") }]).unwrap();
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { attachments: Some(vec![a.clone()]), ..rec("g1") }]).unwrap();
     api.script(|s| {
         s.get_attachment = reject(404, "Requested entity was not found.");
         s.list_attachments = Some(Box::new(|_| Ok(vec![None])));
     });
-    let err = sync.fetch_attachment(A, "g1", &a).await.unwrap_err();
+    let err = sync.fetch_attachment(&A.into(), &"g1".into(), &a).await.unwrap_err();
     assert_eq!(crate::attachments::error_text(&err), "It is no longer on the server.");
     // An attachment that vanished from a message that is still there
     api.script(|s| s.list_attachments = Some(Box::new(|_| Ok(vec![Some(vec![])]))));
-    let err = sync.fetch_attachment(A, "g1", &a).await.unwrap_err();
+    let err = sync.fetch_attachment(&A.into(), &"g1".into(), &a).await.unwrap_err();
     assert!(err.to_string().contains("no longer in the message"), "{err}");
 }
 
@@ -401,7 +401,7 @@ async fn a_message_gone_from_the_server_says_so() {
 async fn transient_failures_are_not_mistaken_for_stale_ids() {
     let (_t, api, sync) = sync_setup();
     api.script(|s| s.get_attachment = reject(0, "error sending request"));
-    let err = sync.fetch_attachment(A, "g1", &att("a.pdf", "application/pdf")).await.unwrap_err();
+    let err = sync.fetch_attachment(&A.into(), &"g1".into(), &att("a.pdf", "application/pdf")).await.unwrap_err();
     assert_eq!(api.called(), vec!["getAttachment"]);
     assert_eq!(crate::attachments::error_text(&err), "Couldn't reach the mail server. Check your connection and try again.");
 }
@@ -416,16 +416,16 @@ fn downloads_land_in_the_cache_once_and_are_reused() {
     let api = FakeGmail::new();
     engine.sync_engine().apis.lock().unwrap().insert(A.into(), api.clone());
     let a = Attachment { idx: 0, ..att("../../escape.pdf", "application/pdf") };
-    t.db().upsert_messages(A, &[ParsedMessage { attachments: Some(vec![a.clone()]), ..in_thread("g1", "T", 1) }]).unwrap();
+    t.db().upsert_messages(&A.into(), &[ParsedMessage { attachments: Some(vec![a.clone()]), ..in_thread("g1", "T", 1) }]).unwrap();
     api.script(|s| s.get_attachment = Some(Box::new(|_| Ok(b"bytes of the pdf".to_vec()))));
 
-    assert_eq!(engine.cached_attachment(A, "g1", &a), None);
-    let path = engine.download_attachment(A, "g1", &a).unwrap();
+    assert_eq!(engine.cached_attachment(&A.into(), &"g1".into(), &a), None);
+    let path = engine.download_attachment(&A.into(), &"g1".into(), &a).unwrap();
     assert!(path.starts_with(&cache), "{}", path.display());
     assert_eq!(path.file_name().unwrap(), "escape.pdf");
     assert_eq!(std::fs::read(&path).unwrap(), b"bytes of the pdf");
-    assert_eq!(engine.cached_attachment(A, "g1", &a), Some(path.clone()));
-    assert_eq!(engine.download_attachment(A, "g1", &a).unwrap(), path);
+    assert_eq!(engine.cached_attachment(&A.into(), &"g1".into(), &a), Some(path.clone()));
+    assert_eq!(engine.download_attachment(&A.into(), &"g1".into(), &a).unwrap(), path);
     assert_eq!(api.count("getAttachment"), 1, "the second download reuses the file");
 
     // The thread comes back with its attachments
@@ -435,6 +435,6 @@ fn downloads_land_in_the_cache_once_and_are_reused() {
     // A failed download leaves nothing behind
     let b = Attachment { idx: 1, ..att("b.pdf", "application/pdf") };
     api.script(|s| s.get_attachment = reject(503, "backend error"));
-    assert!(engine.download_attachment(A, "g1", &b).is_err());
-    assert!(!engine.attachment_path(A, "g1", &b).exists());
+    assert!(engine.download_attachment(&A.into(), &"g1".into(), &b).is_err());
+    assert!(!engine.attachment_path(&A.into(), &"g1".into(), &b).exists());
 }

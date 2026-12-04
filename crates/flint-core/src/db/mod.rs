@@ -22,7 +22,7 @@ pub use ops::*;
 use crate::clock::Clock;
 use crate::secrets::SecretBox;
 use crate::storage::bodies::{decode_body, StoredBody};
-use crate::types::WireAccount;
+use crate::types::{AccountId, WireAccount};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -482,7 +482,7 @@ impl Db {
 
     // ---------- accounts ----------
 
-    pub fn create_account(&self, id: &str, email: &str, name: &str, color: &str) -> Result<()> {
+    pub fn create_account(&self, id: &AccountId, email: &str, name: &str, color: &str) -> Result<()> {
         let now = self.now();
         self.write(|c| {
             c.execute(
@@ -501,7 +501,7 @@ impl Db {
         })
     }
 
-    pub fn get_account(&self, id: &str) -> Result<Option<WireAccount>> {
+    pub fn get_account(&self, id: &AccountId) -> Result<Option<WireAccount>> {
         self.read(|c| {
             Ok(c.query_row(&format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE id = ?"), [id], account_row)
                 .optional()?)
@@ -515,7 +515,7 @@ impl Db {
         })
     }
 
-    pub fn delete_account(&self, id: &str) -> Result<()> {
+    pub fn delete_account(&self, id: &AccountId) -> Result<()> {
         self.write_tx(|tx| {
             // The FTS index is not a real table, so the cascade does not reach it
             tx.execute(
@@ -528,7 +528,7 @@ impl Db {
     }
 
     /// Stored sealed (`enc:` / `plain:`, see secrets.rs)
-    pub fn save_refresh_token(&self, account_id: &str, token: &str) -> Result<()> {
+    pub fn save_refresh_token(&self, account_id: &AccountId, token: &str) -> Result<()> {
         let stored = self.secrets.seal(token);
         self.write(|c| {
             c.execute("UPDATE accounts SET refresh_token = ? WHERE id = ?", params![stored, account_id])?;
@@ -536,7 +536,7 @@ impl Db {
         })
     }
 
-    pub fn get_refresh_token(&self, account_id: &str) -> Result<Option<String>> {
+    pub fn get_refresh_token(&self, account_id: &AccountId) -> Result<Option<String>> {
         let stored: Option<String> = self.read(|c| {
             Ok(c.query_row("SELECT refresh_token FROM accounts WHERE id = ?", [account_id], |r| r.get(0))
                 .optional()?
@@ -548,7 +548,7 @@ impl Db {
         }
     }
 
-    pub fn get_history_id(&self, account_id: &str) -> Result<Option<String>> {
+    pub fn get_history_id(&self, account_id: &AccountId) -> Result<Option<String>> {
         self.read(|c| {
             Ok(c.query_row("SELECT history_id FROM accounts WHERE id = ?", [account_id], |r| r.get(0))
                 .optional()?
@@ -556,14 +556,14 @@ impl Db {
         })
     }
 
-    pub fn set_history_id(&self, account_id: &str, history_id: &str) -> Result<()> {
+    pub fn set_history_id(&self, account_id: &AccountId, history_id: &str) -> Result<()> {
         self.write(|c| {
             c.execute("UPDATE accounts SET history_id = ? WHERE id = ?", params![history_id, account_id])?;
             Ok(())
         })
     }
 
-    pub fn get_backfill_state(&self, account_id: &str) -> Result<Option<BackfillState>> {
+    pub fn get_backfill_state(&self, account_id: &AccountId) -> Result<Option<BackfillState>> {
         self.read(|c| {
             Ok(c.query_row(
                 "SELECT backfill_page_token, backfill_done FROM accounts WHERE id = ?",
@@ -574,7 +574,7 @@ impl Db {
         })
     }
 
-    pub fn set_backfill_state(&self, account_id: &str, page_token: Option<&str>, done: bool) -> Result<()> {
+    pub fn set_backfill_state(&self, account_id: &AccountId, page_token: Option<&str>, done: bool) -> Result<()> {
         self.write(|c| {
             c.execute(
                 "UPDATE accounts SET backfill_page_token = ?, backfill_done = ? WHERE id = ?",

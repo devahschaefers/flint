@@ -120,7 +120,7 @@ fn search_fixture() -> TestDb {
     create_account(db, "a", "a@example.com");
     create_account(db, "b", "b@example.com");
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[
             ParsedMessage {
                 subject: "Quarterly budget review".into(),
@@ -136,17 +136,17 @@ fn search_fixture() -> TestDb {
     )
     .unwrap();
     db.upsert_messages(
-        "b",
+        &"b".into(),
         &[ParsedMessage { subject: "Budget".into(), body_text: "Other account, café résumé".into(), ..rec("g3") }],
     )
     .unwrap();
     t
 }
 
-fn ids(db: &Db, hits: &[SearchHit]) -> Vec<String> {
+fn ids(db: &Db, hits: &[SearchHit]) -> Vec<RemoteId> {
     hits.iter()
         .map(|h| {
-            db.query_thread(&h.account_id, h.thread_id.as_deref().unwrap_or(""))
+            db.query_thread(&h.account_id, &ThreadKey::from(h.thread_id.as_deref().unwrap_or("")))
                 .unwrap()
                 .first()
                 .and_then(|m| m.gmail_id.clone())
@@ -169,7 +169,7 @@ fn finds_by_subject_and_body_with_a_subject_boost() {
 fn filters_by_account_and_honours_the_limit() {
     let t = search_fixture();
     let db = t.db();
-    assert_eq!(ids(db, &db.search_messages("budget", Some("b"), None).unwrap()), strings(&["g3"]));
+    assert_eq!(ids(db, &db.search_messages("budget", Some(&"b".into()), None).unwrap()), strings(&["g3"]));
     assert_eq!(db.search_messages("budget", None, Some(1)).unwrap().len(), 1);
 }
 
@@ -196,14 +196,14 @@ fn never_fails_on_hostile_input() {
         t.store.search_threads(raw, None, 50).unwrap();
     }
     assert!(db.search_messages("", None, None).unwrap().is_empty());
-    assert_eq!(db.count_messages("a").unwrap(), 2);
+    assert_eq!(db.count_messages(&"a".into()).unwrap(), 2);
 }
 
 #[test]
 fn drops_deleted_messages_from_the_index() {
     let t = search_fixture();
     let db = t.db();
-    db.delete_message("a", "g1").unwrap();
+    db.delete_message(&"a".into(), &"g1".into()).unwrap();
     assert!(db.search_messages("quarterly", None, None).unwrap().is_empty());
     assert_eq!(db.count_indexed().unwrap(), 2);
 }
@@ -213,7 +213,7 @@ fn label_only_refresh_does_not_reindex_or_duplicate() {
     let t = search_fixture();
     let db = t.db();
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage { subject: "ignored".into(), body_text: "ignored too".into(), seen: true, ..rec("g1") }],
     )
     .unwrap();
@@ -235,15 +235,15 @@ fn indexes_local_drafts_and_follows_their_edits() {
         ..Default::default()
     };
     let hdr = "<d@flint.local>";
-    db.put_local_message(&draft, hdr, &me, MessageState::Draft, Folder::Drafts, None).unwrap();
+    db.put_local_message(&draft, &hdr.into(), &me, MessageState::Draft, Folder::Drafts, None).unwrap();
     assert_eq!(db.search_messages("kittens", None, None).unwrap().len(), 1);
     assert_eq!(db.search_messages("first", None, None).unwrap().len(), 1);
     let edited = LocalMessageInput { text: "second version".into(), ..draft };
-    db.put_local_message(&edited, hdr, &me, MessageState::Draft, Folder::Drafts, None).unwrap();
+    db.put_local_message(&edited, &hdr.into(), &me, MessageState::Draft, Folder::Drafts, None).unwrap();
     assert!(db.search_messages("first", None, None).unwrap().is_empty());
     assert_eq!(db.search_messages("second", None, None).unwrap().len(), 1);
     assert_eq!(db.count_indexed().unwrap(), 4);
-    db.delete_local_message("a", hdr).unwrap();
+    db.delete_local_message(&"a".into(), &hdr.into()).unwrap();
     assert!(db.search_messages("kittens", None, None).unwrap().is_empty());
     assert_eq!(db.count_indexed().unwrap(), 3);
 }
@@ -253,7 +253,7 @@ fn metadata_only_row_is_indexed_by_subject_then_by_body() {
     let t = search_fixture();
     let db = t.db();
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage {
             subject: "Pending bodies".into(),
             body_text: "must be ignored".into(),
@@ -262,23 +262,23 @@ fn metadata_only_row_is_indexed_by_subject_then_by_body() {
         }],
     )
     .unwrap();
-    assert_eq!(db.count_missing_bodies("a").unwrap(), 1);
-    assert_eq!(db.get_message_wire("a", "g9").unwrap().unwrap().body_text, "");
+    assert_eq!(db.count_missing_bodies(&"a".into()).unwrap(), 1);
+    assert_eq!(db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap().body_text, "");
     assert_eq!(db.search_messages("pending", None, None).unwrap().len(), 1);
     assert!(db.search_messages("ignored", None, None).unwrap().is_empty());
 
-    db.upsert_messages("a", &[ParsedMessage { subject: "Pending bodies".into(), body_text: "now arrived".into(), ..rec("g9") }])
+    db.upsert_messages(&"a".into(), &[ParsedMessage { subject: "Pending bodies".into(), body_text: "now arrived".into(), ..rec("g9") }])
         .unwrap();
-    assert_eq!(db.count_missing_bodies("a").unwrap(), 0);
-    assert_eq!(db.get_message_wire("a", "g9").unwrap().unwrap().body_text, "now arrived");
+    assert_eq!(db.count_missing_bodies(&"a".into()).unwrap(), 0);
+    assert_eq!(db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap().body_text, "now arrived");
     assert_eq!(db.search_messages("arrived", None, None).unwrap().len(), 1);
     // a second metadata-only upsert does not blank the body again
     db.upsert_messages(
-        "a",
+        &"a".into(),
         &[ParsedMessage { body_text: String::new(), body_state: BodyState::Missing, seen: true, ..rec("g9") }],
     )
     .unwrap();
-    let w = db.get_message_wire("a", "g9").unwrap().unwrap();
+    let w = db.get_message_wire(&"a".into(), &"g9".into()).unwrap().unwrap();
     assert_eq!((w.body_text.as_str(), w.seen), ("now arrived", true));
 }
 
@@ -286,7 +286,7 @@ fn metadata_only_row_is_indexed_by_subject_then_by_body() {
 fn removes_an_accounts_rows_from_the_index() {
     let t = search_fixture();
     let db = t.db();
-    db.delete_account("a").unwrap();
+    db.delete_account(&"a".into()).unwrap();
     assert_eq!(db.count_indexed().unwrap(), 1);
     assert_eq!(ids(db, &db.search_messages("budget", None, None).unwrap()), strings(&["g3"]));
 }
@@ -301,14 +301,14 @@ fn lists_missing_bodies_newest_first_per_account_and_thread() {
         body_state: BodyState::Missing,
         ..rec(id)
     };
-    db.upsert_messages("a", &[m("m1", "T", 1000), m("m2", "T", 3000), m("m3", "U", 2000)]).unwrap();
-    db.upsert_messages("b", &[m("m4", "T", 4000)]).unwrap();
-    assert_eq!(db.list_missing_body_ids("a", 10).unwrap(), strings(&["m2", "m3", "m1"]));
-    assert_eq!(db.list_missing_body_ids("a", 2).unwrap(), strings(&["m2", "m3"]));
-    let mut in_thread = db.list_missing_body_ids_in_thread("a", "T").unwrap();
+    db.upsert_messages(&"a".into(), &[m("m1", "T", 1000), m("m2", "T", 3000), m("m3", "U", 2000)]).unwrap();
+    db.upsert_messages(&"b".into(), &[m("m4", "T", 4000)]).unwrap();
+    assert_eq!(db.list_missing_body_ids(&"a".into(), 10).unwrap(), strings(&["m2", "m3", "m1"]));
+    assert_eq!(db.list_missing_body_ids(&"a".into(), 2).unwrap(), strings(&["m2", "m3"]));
+    let mut in_thread = db.list_missing_body_ids_in_thread(&"a".into(), &"T".into()).unwrap();
     in_thread.sort();
     assert_eq!(in_thread, strings(&["m1", "m2"]));
-    assert_eq!(db.count_missing_bodies("b").unwrap(), 1);
+    assert_eq!(db.count_missing_bodies(&"b".into()).unwrap(), 1);
 }
 
 // ---------- migration v2 → v3 ----------
@@ -341,9 +341,9 @@ fn v2_to_v3_adds_columns_builds_the_index_and_vacuums() {
     assert_eq!(db.count_indexed().unwrap(), 21);
     assert_eq!(db.search_messages("filler", None, None).unwrap().len(), 20);
     assert_eq!(db.search_messages("\"filler 7\"", None, None).unwrap().len(), 1);
-    assert!(db.get_message_wire("a", "g7").unwrap().unwrap().body_text.starts_with("filler 7 "));
+    assert!(db.get_message_wire(&"a".into(), &"g7".into()).unwrap().unwrap().body_text.starts_with("filler 7 "));
     assert_eq!(
-        db.get_message_wire("a", "html-only").unwrap().unwrap().body_html.as_deref(),
+        db.get_message_wire(&"a".into(), &"html-only".into()).unwrap().unwrap().body_html.as_deref(),
         Some("<p>Hidden in <b>HTML</b></p>")
     );
     // HTML-only mail is not body-searchable until the compactor derives its text
@@ -370,13 +370,13 @@ fn new_rows_are_written_compressed() {
     let t = fresh();
     let db = t.db();
     create_account(db, "a", "me@example.com");
-    db.upsert_messages("a", &[ParsedMessage { body_text: "fresh".into(), body_html: Some("<p>fresh</p>".into()), ..rec("n1") }])
+    db.upsert_messages(&"a".into(), &[ParsedMessage { body_text: "fresh".into(), body_html: Some("<p>fresh</p>".into()), ..rec("n1") }])
         .unwrap();
     let row = &raw_rows(&t.path())[0];
     assert_eq!(row.codec, "zstd");
     assert!(row.text_is_blob);
     assert_eq!(row.html_is_blob, Some(true));
-    let w = db.get_message_wire("a", "n1").unwrap().unwrap();
+    let w = db.get_message_wire(&"a".into(), &"n1".into()).unwrap().unwrap();
     assert_eq!((w.body_text.as_str(), w.body_html.as_deref()), ("fresh", Some("<p>fresh</p>")));
     assert_eq!(db.count_uncompacted().unwrap(), 0);
 }
@@ -436,7 +436,7 @@ fn compacts_in_batches_keeps_reads_identical_and_is_idempotent() {
     let (dir, store) = migrated(10);
     let path = dir.path().join("mail.db");
     let db = &store.db;
-    let snapshot = |db: &Db| -> Vec<(Option<String>, String, Option<String>)> {
+    let snapshot = |db: &Db| -> Vec<(Option<RemoteId>, String, Option<String>)> {
         let mut v: Vec<_> =
             db.query_window(100).unwrap().into_iter().map(|m| (m.gmail_id, m.body_text, m.body_html)).collect();
         v.sort();
@@ -460,12 +460,12 @@ fn compacts_in_batches_keeps_reads_identical_and_is_idempotent() {
     assert!(s.bytes_after < s.bytes_before);
 
     let derived = ["html-only", "stub"];
-    let keep = |v: Vec<(Option<String>, String, Option<String>)>| -> Vec<_> {
+    let keep = |v: Vec<(Option<RemoteId>, String, Option<String>)>| -> Vec<_> {
         v.into_iter().filter(|r| !derived.contains(&r.0.as_deref().unwrap_or(""))).collect()
     };
     assert_eq!(keep(snapshot(db)), keep(before));
-    assert_eq!(db.get_message_wire("a", "html-only").unwrap().unwrap().body_text, "Hidden in HTML");
-    assert_eq!(db.get_message_wire("a", "stub").unwrap().unwrap().body_text, "Real content of the mail");
+    assert_eq!(db.get_message_wire(&"a".into(), &"html-only".into()).unwrap().unwrap().body_text, "Hidden in HTML");
+    assert_eq!(db.get_message_wire(&"a".into(), &"stub".into()).unwrap().unwrap().body_text, "Real content of the mail");
     assert_eq!(db.search_messages("hidden", None, None).unwrap().len(), 1);
     assert_eq!(db.search_messages("\"real content\"", None, None).unwrap().len(), 1);
     assert_eq!(db.search_messages("\"text 3\"", None, None).unwrap().len(), 1);
@@ -577,7 +577,7 @@ fn v3_rerun_over_compressed_rows_keeps_the_index_whole() {
     assert_eq!(db.count_indexed().unwrap(), 7);
     assert_eq!(db.search_messages("\"text 3\"", None, None).unwrap().len(), 1);
     assert_eq!(db.search_messages("hidden", None, None).unwrap().len(), 1);
-    assert!(db.get_message_wire("a", "g3").unwrap().unwrap().body_text.starts_with("text 3 "));
+    assert!(db.get_message_wire(&"a".into(), &"g3".into()).unwrap().unwrap().body_text.starts_with("text 3 "));
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn pages_freed_by_compaction_are_vacuumed_at_the_next_start() {
     let store = open_at(&path, ManualClock::new(T0));
     assert_eq!(pragma(&path, "freelist_count"), 0);
     assert!(pragma(&path, "page_count") < pages_before / 2);
-    assert!(store.db.get_message_wire("a", "g599").unwrap().unwrap().body_text.starts_with("599 599 "));
+    assert!(store.db.get_message_wire(&"a".into(), &"g599".into()).unwrap().unwrap().body_text.starts_with("599 599 "));
     assert_eq!(store.db.count_indexed().unwrap(), 600);
 }
 
@@ -620,7 +620,7 @@ fn text_rows_and_node_style_frames_decode_side_by_side() {
         .unwrap()
         .execute("UPDATE messages SET body_text = ?, body_codec = 'zstd' WHERE gmail_id = 'stub'", [frame])
         .unwrap();
-    assert_eq!(store.db.get_message_wire("a", "stub").unwrap().unwrap().body_text, "written by node");
-    assert!(store.db.get_message_wire("a", "g0").unwrap().unwrap().body_text.starts_with("text 0 "));
+    assert_eq!(store.db.get_message_wire(&"a".into(), &"stub".into()).unwrap().unwrap().body_text, "written by node");
+    assert!(store.db.get_message_wire(&"a".into(), &"g0".into()).unwrap().unwrap().body_text.starts_with("text 0 "));
     assert!(!raw_rows(&path)[0].text_bytes.is_empty());
 }
