@@ -7,7 +7,6 @@ use crate::theme::*;
 use crate::util::identity::{format_address_list, parse_address_list};
 use crate::util::mailhtml::html_to_markdown;
 use crate::views::editor::{self, editor_surface_fill, slash_active, slash_menu, toolbar};
-use crate::views::root::parse_hex;
 use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
@@ -216,7 +215,7 @@ impl FlintApp {
             .gap(px(8.))
             .min_w_0()
             .text_color(c(STRONG))
-            .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(c(parse_hex(&account.color))))
+            .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(c(account.color)))
             .child(div().truncate().child(account.name.clone()))
             .child(div().truncate().text_color(c(META)).child(account.email.clone()));
 
@@ -265,7 +264,7 @@ impl FlintApp {
                                     }
                                     cx.notify();
                                 })))
-                                .child(dot(Some(parse_hex(&a.color))))
+                                .child(dot(Some(a.color)))
                                 .child(div().truncate().child(a.email.clone())),
                             );
                         }

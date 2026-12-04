@@ -191,7 +191,7 @@ impl FlintApp {
             let on = active.as_deref() == Some(a.id.as_str());
             panel = panel.child(
                 popover_item(("filter-acct", i), on, Box::new(cx.listener(move |this, _, w, cx| this.set_account(Some(id.clone()), w, cx))))
-                    .child(dot(Some(parse_hex(&a.color))))
+                    .child(dot(Some(a.color)))
                     .child(div().truncate().child(a.email.clone()))
                     .child(spacer())
                     .when(on, |d| d.child(check())),
@@ -316,9 +316,4 @@ impl FlintApp {
         self.context_menu = Some(ContextMenu { position, entries });
         cx.notify();
     }
-}
-
-/// "#4E9BF5" → 0x4e9bf5 (account colors are stored as CSS hex)
-pub fn parse_hex(s: &str) -> u32 {
-    u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0x3a3a3a)
 }

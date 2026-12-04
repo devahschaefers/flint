@@ -54,7 +54,10 @@ fn thread_action_mirrors_locally_queues_ops_and_pings_at_once() {
     assert_eq!(t.db().get_message_wire(A, "g1").unwrap().unwrap().folder, Folder::Archive);
     let ops = t.db().list_ops().unwrap();
     assert_eq!(ops.len(), 1);
-    assert_eq!(ops[0].payload_strings("gmailIds"), strings(&["g1", "g2"]));
+    assert_eq!(
+        ops[0].payload,
+        OpPayload::Action { gmail_ids: strings(&["g1", "g2"]), action: MailAction::Archive, value: None }
+    );
 }
 
 #[test]
@@ -76,13 +79,14 @@ fn compose_round_trip_through_the_facade() {
 fn outbox_retry_and_discard_through_the_facade() {
     let (t, engine, api, _) = engine();
     t.db().upsert_messages(A, &[rec("g1")]).unwrap();
-    t.db().enqueue_op(A, OpKind::Action, &json!({"gmailIds": ["g1"], "action": "archive", "value": null}), None).unwrap();
+    let archive = OpPayload::Action { gmail_ids: strings(&["g1"]), action: MailAction::Archive, value: None };
+    t.db().enqueue_op(A, &archive, None).unwrap();
     let id = t.db().list_ops().unwrap()[0].id;
     t.db().fail_op(id, "forbidden").unwrap();
     let troubled = engine.list_outbox().unwrap();
     assert_eq!(troubled.len(), 1);
-    assert_eq!(troubled[0].gmail_ids, strings(&["g1"]));
-    assert_eq!(troubled[0].action.as_deref(), Some("archive"));
+    assert_eq!((troubled[0].id, troubled[0].kind, troubled[0].state), (id, OpKind::Action, OpState::Failed));
+    assert_eq!(troubled[0].last_error.as_deref(), Some("forbidden"));
     engine.retry_outbox(Some(vec![id])).unwrap();
     assert_eq!(t.db().get_op(id).unwrap().unwrap().state, OpState::Pending);
     api.script(|s| s.get_message = Some(Box::new(|id: String| Ok(Some(rec(&id))))));

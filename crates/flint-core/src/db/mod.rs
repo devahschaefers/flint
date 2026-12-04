@@ -587,6 +587,11 @@ impl Db {
 
 const SETTINGS_PREFIX: &str = "setting:";
 
+/// "#4E9BF5" → 0x4E9BF5; anything unreadable is a neutral grey
+fn parse_hex_color(s: &str) -> u32 {
+    s.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).filter(|c| *c <= 0xFF_FFFF).unwrap_or(0x3A3A3A)
+}
+
 const ACCOUNT_COLS: &str = "id, email, name, color, backfill_done, provider";
 
 fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireAccount> {
@@ -594,8 +599,8 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WireAccount> {
         id: r.get(0)?,
         email: r.get(1)?,
         name: r.get(2)?,
-        color: r.get(3)?,
-        backfill_done: r.get::<_, i64>(4)? == 1,
+        color: parse_hex_color(r.get_ref(3)?.as_str()?),
+        backfill_done: r.get(4)?,
         provider: r.get(5)?,
     })
 }

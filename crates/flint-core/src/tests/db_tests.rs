@@ -531,9 +531,24 @@ fn deleting_an_account_cascades_to_messages_and_ops() {
     let t = with_account();
     let db = t.db();
     db.upsert_messages("a", &[rec("g1")]).unwrap();
-    db.enqueue_op("a", OpKind::Action, &json!({"gmailIds": ["g1"], "action": "archive", "value": null}), None).unwrap();
+    db.enqueue_op("a", &OpPayload::Action { gmail_ids: strings(&["g1"]), action: MailAction::Archive, value: None }, None).unwrap();
     db.delete_account("a").unwrap();
     assert_eq!(db.count_messages("a").unwrap(), 0);
     assert!(db.list_ops().unwrap().is_empty());
     assert_eq!(db.count_indexed().unwrap(), 0);
+}
+
+#[test]
+fn account_colors_read_as_rgb_and_stay_css_hex_on_disk() {
+    let t = fresh();
+    let db = t.db();
+    db.create_account("a", "a@example.com", "A", "#4E9BF5").unwrap();
+    db.create_account("b", "b@example.com", "B", "not a colour").unwrap();
+    let colors: Vec<u32> = db.list_accounts().unwrap().iter().map(|a| a.color).collect();
+    assert_eq!(colors, vec![0x4E9BF5, 0x3A3A3A]);
+    let stored: String = rusqlite::Connection::open(t.path())
+        .unwrap()
+        .query_row("SELECT color FROM accounts WHERE id = 'a'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, "#4E9BF5");
 }

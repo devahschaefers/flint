@@ -6,7 +6,6 @@ use crate::app::*;
 use crate::theme::*;
 use crate::util::dates::{group_by_bucket, short_date};
 use crate::util::identity::normalize_subject;
-use crate::views::root::parse_hex;
 use crate::views::widgets::*;
 use flint_core::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -369,7 +368,7 @@ impl FlintApp {
                 let on = self.active_account.as_deref() == Some(a.id.as_str());
                 panel = panel.child(
                     popover_item(("menu-acct", i), on, Box::new(cx.listener(move |this, _, w, cx| this.set_account(Some(id.clone()), w, cx))))
-                        .child(dot(Some(parse_hex(&a.color))))
+                        .child(dot(Some(a.color)))
                         .child(div().truncate().child(a.email.clone()))
                         .child(spacer())
                         .when(on, |d| d.child(check())),

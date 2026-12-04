@@ -4,7 +4,7 @@
 //! worker never runs on its own, tests call `drain` by hand.
 
 use super::*;
-use crate::db::{LocalMessage, LocalPatch, OpRow};
+use crate::db::{LocalMessage, LocalPatch, OpPayload, OpRow};
 use crate::notify::Notifier;
 use crate::outbox::{ApiFor, Outbox};
 
@@ -65,11 +65,23 @@ fn setup() -> Ctx {
 }
 
 fn kinds(ops: &[OpRow]) -> Vec<OpKind> {
-    ops.iter().map(|o| o.kind).collect()
+    ops.iter().map(|o| o.kind()).collect()
 }
 
-fn hdr_payload(hdr: &str) -> Value {
-    json!({ "messageIdHdr": hdr })
+/// The payload column as stored, oldest op first
+fn raw_payloads(c: &Ctx) -> Vec<String> {
+    let conn = rusqlite::Connection::open(c.t.path()).unwrap();
+    let mut stmt = conn.prepare("SELECT payload FROM ops ORDER BY id").unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap();
+    rows
+}
+
+fn send_payload(hdr: &str) -> OpPayload {
+    OpPayload::Send { message_id_hdr: hdr.into() }
+}
+
+fn draft_put_payload(hdr: &str) -> OpPayload {
+    OpPayload::DraftPut { message_id_hdr: hdr.into() }
 }
 
 // ---------- queueSend ----------
@@ -85,8 +97,9 @@ async fn queue_send_persists_and_waits_for_send_after() {
     assert_eq!(c.wire(&hdr).folder, Folder::Sent);
     let ops = c.ops();
     assert_eq!(ops.len(), 1);
-    assert_eq!((ops[0].kind, ops[0].state, ops[0].attempts, ops[0].next_attempt_at), (OpKind::Send, OpState::Pending, 0, due));
-    assert_eq!(ops[0].payload, hdr_payload(&hdr));
+    assert_eq!((ops[0].kind(), ops[0].state, ops[0].attempts, ops[0].next_attempt_at), (OpKind::Send, OpState::Pending, 0, due));
+    assert_eq!(ops[0].payload, send_payload(&hdr));
+    assert_eq!(raw_payloads(&c), vec![format!(r#"{{"messageIdHdr":"{hdr}"}}"#)]);
 
     c.drain().await;
     assert!(c.api.called().is_empty());
@@ -140,7 +153,7 @@ async fn parks_a_send_gmail_rejects_as_failed() {
     assert_eq!(c.wire(&hdr).send_error.as_deref(), Some("Invalid To header"));
     let ops = c.ops();
     assert_eq!(ops.len(), 1);
-    assert_eq!((ops[0].kind, ops[0].state, ops[0].attempts), (OpKind::Send, OpState::Failed, 1));
+    assert_eq!((ops[0].kind(), ops[0].state, ops[0].attempts), (OpKind::Send, OpState::Failed, 1));
     assert_eq!(ops[0].last_error.as_deref(), Some("Invalid To header"));
     // Parked ops are not retried on their own
     c.advance(60 * 60_000);
@@ -159,7 +172,7 @@ async fn defers_transient_send_failures_and_keeps_them_queued() {
         assert_eq!(c.local(&hdr).unwrap().state, MessageState::Queued, "status {status}");
         assert_eq!(c.wire(&hdr).send_error.as_deref(), Some("flaky"));
         let ops = c.ops();
-        assert_eq!((ops[0].kind, ops[0].state, ops[0].attempts), (OpKind::Send, OpState::Pending, 1));
+        assert_eq!((ops[0].kind(), ops[0].state, ops[0].attempts), (OpKind::Send, OpState::Pending, 1));
         assert_eq!(ops[0].last_error.as_deref(), Some("flaky"));
         assert!(ops[0].next_attempt_at > before);
         // Not due yet: a second drain leaves it alone
@@ -294,11 +307,7 @@ async fn the_draft_delete_a_send_enqueues_has_the_ts_payload_shape() {
     c.drain().await;
     let ops = c.ops();
     assert_eq!(kinds(&ops), vec![OpKind::DraftDelete]);
-    let raw: String = rusqlite::Connection::open(c.t.path())
-        .unwrap()
-        .query_row("SELECT payload FROM ops", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(raw, r#"{"gmailDraftId":"dr-1","gmailId":"gm-dr-1"}"#);
+    assert_eq!(raw_payloads(&c), vec![r#"{"gmailDraftId":"dr-1","gmailId":"gm-dr-1"}"#.to_string()]);
 }
 
 #[tokio::test]
@@ -376,7 +385,7 @@ async fn cancel_as_draft_queues_a_draft_push() {
     let w = c.wire(&hdr);
     assert_eq!((w.folder, w.send_error), (Folder::Drafts, None));
     assert_eq!(kinds(&c.ops()), vec![OpKind::DraftPut]);
-    assert_eq!(c.ops()[0].payload, hdr_payload(&hdr));
+    assert_eq!(c.ops()[0].payload, draft_put_payload(&hdr));
     // Only queued/sent replies count as answering; a draft withdraws the flag
     assert!(!c.msg("P").answered);
     c.drain().await;
@@ -501,7 +510,11 @@ async fn delete_local_on_a_pushed_draft_queues_the_gmail_delete() {
     c.outbox.delete_local(A, &hdr).unwrap();
     assert!(c.local(&hdr).is_none());
     assert_eq!(kinds(&c.ops()), vec![OpKind::DraftDelete]);
-    assert_eq!(c.ops()[0].payload, json!({ "messageIdHdr": hdr, "gmailDraftId": "dr-1", "gmailId": "gm-dr-1" }));
+    assert_eq!(
+        c.ops()[0].payload,
+        OpPayload::DraftDelete { message_id_hdr: Some(hdr.clone()), gmail_draft_id: Some("dr-1".into()), gmail_id: Some("gm-dr-1".into()) }
+    );
+    assert_eq!(raw_payloads(&c), vec![format!(r#"{{"messageIdHdr":"{hdr}","gmailDraftId":"dr-1","gmailId":"gm-dr-1"}}"#)]);
     c.drain().await;
     assert_eq!(c.api.args_of("deleteDraft"), vec![vec![json!("dr-1")]]);
     assert!(c.ops().is_empty());
@@ -562,8 +575,12 @@ async fn mirrors_the_action_locally_and_pushes_the_label_change() {
     let c = with_messages();
     c.outbox.apply_action(A, &ids(&["g1", "g2"]), MailAction::Archive, None).unwrap();
     assert_eq!(c.msg("g1").folder, Folder::Archive);
-    assert_eq!(c.ops()[0].kind, OpKind::Action);
-    assert_eq!(c.ops()[0].payload, json!({ "gmailIds": ["g1", "g2"], "action": "archive", "value": null }));
+    assert_eq!(c.ops()[0].kind(), OpKind::Action);
+    assert_eq!(
+        c.ops()[0].payload,
+        OpPayload::Action { gmail_ids: strings(&["g1", "g2"]), action: MailAction::Archive, value: None }
+    );
+    assert_eq!(raw_payloads(&c), vec![r#"{"gmailIds":["g1","g2"],"action":"archive","value":null}"#.to_string()]);
     let raw: String = rusqlite::Connection::open(c.t.path())
         .unwrap()
         .query_row("SELECT payload FROM ops", [], |r| r.get(0))
@@ -613,10 +630,8 @@ async fn a_failed_head_parks_and_blocks_the_rest_of_its_lane() {
     c.drain().await;
     assert_eq!(c.api.calls().len(), 1);
     assert_eq!(c.ops().iter().map(|o| o.state).collect::<Vec<_>>(), vec![OpState::Failed, OpState::Pending]);
-    assert_eq!(
-        c.outbox.list_troubled().unwrap().iter().map(|o| o.action.clone()).collect::<Vec<_>>(),
-        vec![Some("archive".to_string())]
-    );
+    // Only the parked head is trouble; the op queued behind it has not run
+    assert_eq!(c.outbox.list_troubled().unwrap().iter().map(|o| o.id).collect::<Vec<_>>(), vec![c.ops()[0].id]);
 }
 
 #[tokio::test]
@@ -770,7 +785,7 @@ async fn discard_drops_ops_refetches_and_keeps_failed_sends_as_drafts() {
     c.outbox.discard(None).await.unwrap();
 
     let ops = c.ops();
-    assert_eq!(ops.iter().map(|o| (o.kind, o.payload_str("messageIdHdr").map(str::to_string))).collect::<Vec<_>>(), vec![(OpKind::DraftPut, Some(hdr.clone()))]);
+    assert_eq!(ops.iter().map(|o| o.payload.clone()).collect::<Vec<_>>(), vec![draft_put_payload(&hdr)]);
     let mut fetched: Vec<Value> = c.api.args_of("getMessage").into_iter().map(|a| a[0].clone()).collect();
     fetched.sort_by_key(|v| v.to_string());
     assert_eq!(fetched, vec![json!("g1"), json!("g2")]);
@@ -838,7 +853,7 @@ async fn recovery_defers_an_unverified_send_so_it_rechecks_before_sending() {
     c.outbox.recover_interrupted().await.unwrap();
     assert_eq!(c.api.called(), vec!["findByMessageId"]);
     let op = &c.ops()[0];
-    assert_eq!((op.kind, op.state, op.attempts), (OpKind::Send, OpState::Pending, 1));
+    assert_eq!((op.kind(), op.state, op.attempts), (OpKind::Send, OpState::Pending, 1));
     assert!(op.next_attempt_at > c.now());
     assert_eq!(c.local(&hdr).unwrap().state, MessageState::Queued);
     c.drain().await;

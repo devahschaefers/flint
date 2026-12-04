@@ -248,7 +248,8 @@ pub struct WireAccount {
     pub email: String,
     /// Google profile display name
     pub name: String,
-    pub color: String,
+    /// 0xRRGGBB (stored as CSS hex, `#4E9BF5`)
+    pub color: u32,
     pub backfill_done: bool,
     pub provider: Provider,
 }
@@ -588,19 +589,14 @@ text_enum!(OpState, fallback = OpState::Pending, {
     Failed => "failed",
 });
 
+/// An outbox op that has hit trouble, as the UI's banner counts it
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireOp {
     pub id: i64,
     pub account_id: String,
     pub kind: OpKind,
     pub state: OpState,
-    pub attempts: u32,
     pub last_error: Option<String>,
-    pub next_attempt_at: i64,
-    pub created_at: i64,
-    pub message_id_hdr: Option<String>,
-    pub action: Option<String>,
-    pub gmail_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
