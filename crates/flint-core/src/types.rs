@@ -257,6 +257,8 @@ pub struct WireAccount {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireMessage {
+    /// The stored row; stable for the message's life in this store
+    pub id: MessageId,
     pub account_id: AccountId,
     pub gmail_id: Option<RemoteId>,
     pub thread_id: Option<ThreadKey>,

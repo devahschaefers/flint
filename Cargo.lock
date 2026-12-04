@@ -2260,6 +2260,7 @@ dependencies = [
  "log",
  "mail-builder",
  "mail-parser",
+ "nohash-hasher",
  "open",
  "pbkdf2",
  "rand 0.8.8",

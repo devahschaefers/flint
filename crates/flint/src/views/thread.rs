@@ -24,7 +24,6 @@ use crate::zoom::px;
 use crate::attachments::MessageParts;
 use crate::views::mailview::{release, HtmlBody};
 use flint_html::HtmlWorker;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Sender disc on each message; its height is also the header line's, so the
@@ -43,15 +42,15 @@ pub struct ThreadState {
     pub messages: Vec<WireMessage>,
     pub loaded: bool,
     seq: u64,
-    expanded: HashSet<String>,
+    expanded: MessageSet,
     pub reply_mode: ReplyMode,
     pub reply: Entity<TextareaState>,
     pub reply_text: String,
     placeholder: String,
     custom_height: Option<Pixels>,
     drag: Option<(Pixels, Pixels)>,
-    /// Rendered HTML bodies by message key (documents live on the html worker)
-    pub html: HashMap<String, HtmlBody>,
+    /// Rendered HTML bodies by message (documents live on the html worker)
+    pub html: MessageMap<HtmlBody>,
     worker: HtmlWorker,
     _subs: Vec<Subscription>,
 }
@@ -60,10 +59,6 @@ impl Drop for ThreadState {
     fn drop(&mut self) {
         release(&self.worker, self.html.values().map(|b| b.doc_id()));
     }
-}
-
-pub fn message_key(m: &WireMessage) -> String {
-    m.message_id_hdr.as_deref().or(m.gmail_id.as_deref()).unwrap_or_default().to_string()
 }
 
 impl ThreadState {
@@ -98,14 +93,14 @@ impl ThreadState {
             messages: Vec::new(),
             loaded: false,
             seq: 0,
-            expanded: HashSet::new(),
+            expanded: MessageSet::default(),
             reply_mode: ReplyMode::Collapsed,
             reply,
             reply_text: saved,
             placeholder: "Reply…".into(),
             custom_height: None,
             drag: None,
-            html: HashMap::new(),
+            html: MessageMap::default(),
             worker: app.html.clone(),
             _subs: vec![sub],
         }
@@ -146,13 +141,13 @@ impl FlintApp {
     }
 
     /// A body on screen, or one laid out ahead from the list
-    pub fn html_body_mut(&mut self, key: &str) -> Option<&mut HtmlBody> {
+    pub fn html_body_mut(&mut self, key: MessageId) -> Option<&mut HtmlBody> {
         if let PageState::Thread(t) = &mut self.page {
-            if t.html.contains_key(key) {
-                return t.html.get_mut(key);
+            if t.html.contains_key(&key) {
+                return t.html.get_mut(&key);
             }
         }
-        self.warm.iter_mut().rev().find_map(|w| w.html.get_mut(key))
+        self.warm.iter_mut().rev().find_map(|w| w.html.get_mut(&key))
     }
 
     pub fn html_bodies(&self) -> impl Iterator<Item = &HtmlBody> {
@@ -228,7 +223,7 @@ impl FlintApp {
         let n = messages.len();
         let expanded = self.thread().map(|t| t.expanded.clone()).unwrap_or_default();
         for (i, m) in messages.iter().enumerate() {
-            let key = message_key(m);
+            let key = m.id;
             let always = n <= 2 || i >= n - 2;
             if !(always || expanded.contains(&key)) {
                 col = col.child(self.collapsed_message(i, m, cx));
@@ -275,7 +270,7 @@ impl FlintApp {
         let id = self.contacts.resolve(&m.from);
         let own = self.is_own_address(&m.from.address);
         let cc = if m.cc.is_empty() { String::new() } else { format!(", cc {}", self.contacts.names(&m.cc)) };
-        let key = message_key(m);
+        let key = m.id;
         let is_draft = m.folder == Folder::Drafts;
 
         let header = div()
@@ -330,9 +325,9 @@ impl FlintApp {
         let body: Option<AnyElement> = match &m.body_html {
             Some(html) => {
                 if let Some(t) = self.thread_mut() {
-                    t.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
+                    t.html.entry(key).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
                 }
-                let rendered = self.html_body(&key, selection_order(i), true, window, cx);
+                let rendered = self.html_body(key, selection_order(i), true, window, cx);
                 let failed = self.thread().and_then(|t| t.html.get(&key)).is_some_and(|b| b.failed());
                 let content = match rendered {
                     Some(el) => el,
@@ -363,7 +358,7 @@ impl FlintApp {
     fn collapsed_message(&mut self, i: usize, m: &WireMessage, cx: &mut Context<Self>) -> AnyElement {
         let id = self.contacts.resolve(&m.from);
         let own = self.is_own_address(&m.from.address);
-        let key = message_key(m);
+        let key = m.id;
         let mut first_line = first_paragraph(if m.body_text.trim().is_empty() { &m.snippet } else { &m.body_text });
         let files: Vec<String> = m.file_attachments().map(|a| a.display_name()).collect();
         if first_line.trim().is_empty() && !files.is_empty() {
@@ -386,7 +381,7 @@ impl FlintApp {
             .hover(|s| s.bg(c(ROW)).text_color(c(BODY)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(t) = this.thread_mut() {
-                    t.expanded.insert(key.clone());
+                    t.expanded.insert(key);
                 }
                 cx.notify();
             }))
