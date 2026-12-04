@@ -503,19 +503,15 @@ impl FlintApp {
             .mr(px(-BUTTON_PAD))
             .text_size(px(13.))
             .text_color(c(STRONG));
-        if let Some((label, action, is_done)) = primary {
+        // Done lives in the left gutter, where the unread dot sits
+        let done_ref = matches!(primary, Some((_, _, true))).then(|| r.clone());
+        if let Some((label, action, _)) = primary.filter(|p| !p.2) {
             let r2 = r.clone();
             actions = actions.child(row_action(
                 ("row-primary", ix),
                 label,
                 false,
-                Box::new(cx.listener(move |this, _, _, cx| {
-                    if is_done {
-                        this.done(r2.clone(), cx)
-                    } else {
-                        this.thread_action(vec![r2.clone()], action, cx)
-                    }
-                })),
+                Box::new(cx.listener(move |this, _, _, cx| this.thread_action(vec![r2.clone()], action, cx))),
             ));
         }
         let r_pin = r.clone();
@@ -538,6 +534,52 @@ impl FlintApp {
 
         let meta = row_meta(t.has_attachments, flagged, short_date(t.latest_date_ms));
 
+        // The slot left of the row's hover ground: the unread dot, swapped for
+        // a Done check while the row is hovered. It is inside the row's hit
+        // area, so the pointer can reach the check without losing the hover.
+        let gutter = div()
+            .w(px(ROW_GUTTER))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| match (hovered, done_ref) {
+                (true, Some(r)) => d.child(
+                    div()
+                        .id(("row-done", ix))
+                        .group("row-done")
+                        .size(px(ROW_GUTTER))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.done(r.clone(), cx)
+                        }))
+                        .child(
+                            div()
+                                .size(px(DONE_CHECK))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border(px(1.5))
+                                .border_color(c(HINT))
+                                .group_hover("row-done", |s| s.bg(c(ACCENT)).border_color(c(ACCENT)))
+                                .child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(px(DONE_CHECK - 8.))
+                                        .text_color(c(META))
+                                        .group_hover("row-done", |s| s.text_color(c(ON_ACCENT))),
+                                ),
+                        ),
+                ),
+                _ if unread => d.child(div().size(px(UNREAD_DOT)).rounded_full().bg(c(ACCENT))),
+                _ => d,
+            });
+
         let menu_ref = r.clone();
         div()
             .id(("thread", ix))
@@ -548,17 +590,13 @@ impl FlintApp {
                     this.hover_thread(&r, *h, window, cx);
                 }
             }))
-            .mx(px(-12.))
-            .px(px(12.))
+            .ml(px(-12. - ROW_GUTTER))
+            .mr(px(-12.))
             // Fixed, so swapping the date for taller verbs on hover moves nothing
             .h(px(ROW_HEIGHT))
-            .relative()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .rounded(px(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(c(ROW)))
             .when(archived, |d| d.opacity(0.5))
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(open_ref.clone(), window, cx)))
             .on_mouse_down(
@@ -568,70 +606,70 @@ impl FlintApp {
                     this.show_context_menu(ev.position, entries, cx);
                 }),
             )
-            // Unread dot hangs in the margin left of the row, the row's own gap
-            // from the avatar, so names and avatars stay aligned down the list
-            .when(unread, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(-UNREAD_DOT))
-                        .top(px((ROW_HEIGHT - UNREAD_DOT) / 2.))
-                        .size(px(UNREAD_DOT))
-                        .rounded_full()
-                        .bg(c(ACCENT)),
-                )
-            })
-            .child(avatar(identity.initials.clone(), identity.color, ROW_AVATAR))
+            .child(gutter)
             .child(
                 div()
-                    .flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .px(px(12.))
+                    .flex()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .when(hovered, |d| d.bg(c(ROW)))
+                    .child(avatar(identity.initials.clone(), identity.color, ROW_AVATAR))
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .items_baseline()
+                            .items_center()
                             .gap(px(9.))
-                            .overflow_hidden()
                             .child(
                                 div()
                                     .flex()
-                                    .items_baseline()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_size(px(14.5))
-                                    .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(INK)))
-                                    .when(!unread, |d| d.text_color(c(MUTED)))
-                                    .child(name)
-                                    .when(t.count > 1, |d| {
-                                        d.child(
-                                            div()
-                                                .ml(px(6.))
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(c(META))
-                                                .child(t.count.to_string()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
+                                    .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(px(14.5))
-                                    .text_color(c(if unread { STRONG } else { QUIET }))
-                                    .child(subject),
+                                    .items_baseline()
+                                    .gap(px(9.))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
+                                            .text_size(px(14.5))
+                                            .when(unread, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(INK)))
+                                            .when(!unread, |d| d.text_color(c(MUTED)))
+                                            .child(name)
+                                            .when(t.count > 1, |d| {
+                                                d.child(
+                                                    div()
+                                                        .ml(px(6.))
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::NORMAL)
+                                                        .text_color(c(META))
+                                                        .child(t.count.to_string()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(14.5))
+                                            .text_color(c(if unread { STRONG } else { QUIET }))
+                                            .child(subject),
+                                    )
+                                    .when(t.latest.folder == Folder::Drafts, |d| {
+                                        d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c(WARN)).child("Draft"))
+                                    })
+                                    .children(send_status(t.latest.state)),
                             )
-                            .when(t.latest.folder == Folder::Drafts, |d| {
-                                d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c(WARN)).child("Draft"))
-                            })
-                            .children(send_status(t.latest.state)),
+                            .child(if hovered { actions } else { meta }),
                     )
-                    .child(if hovered { actions } else { meta }),
             )
             .into_any_element()
     }
@@ -755,6 +793,9 @@ pub fn empty_notice(text: impl Into<SharedString>) -> Div {
 }
 
 const UNREAD_DOT: f32 = 7.;
+/// Slot left of a thread row's hover ground, holding the dot or the Done check
+const ROW_GUTTER: f32 = 28.;
+const DONE_CHECK: f32 = 18.;
 
 /// The right end of a row: marks, then the date right-aligned in a fixed
 /// column, so dates line up down the list
