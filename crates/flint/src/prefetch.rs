@@ -12,7 +12,7 @@
 //! A pass runs at start and after mail changes (at most every few minutes);
 //! the fetching itself is `crate::images` (background priority, a daily cap).
 
-use flint_core::{Engine, PrefetchCandidate, SenderReads};
+use flint_core::{Category, Engine, PrefetchCandidate, SenderReads};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -104,7 +104,7 @@ pub fn open_chance(c: &PrefetchCandidate, sender: SenderReads) -> f32 {
     if c.flagged || c.important {
         p += 0.2;
     }
-    if c.category == "people" {
+    if c.category == Category::People {
         p += 0.1;
     }
     p.min(1.0)
@@ -133,7 +133,7 @@ mod tests {
             seen,
             flagged: false,
             important: false,
-            category: "notifications".into(),
+            category: Category::Notifications,
             from_addr: "news@example.com".into(),
             own_thread: false,
             html: String::new(),

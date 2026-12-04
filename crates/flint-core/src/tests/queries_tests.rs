@@ -124,16 +124,15 @@ fn inbox_hides_fully_archived_threads_unless_asked() {
 #[test]
 fn smart_inbox_splits_into_category_groups_and_important_threads() {
     let t = setup();
-    let cat = |c: &str| c.to_string();
     t.db()
         .upsert_messages(
             A,
             &[
-                ParsedMessage { category: cat("people"), ..msg("c1", "T1") },
-                ParsedMessage { category: cat("notifications"), ..msg("c2", "T2") },
-                ParsedMessage { category: cat("people"), important: true, ..msg("c3", "T3") },
-                ParsedMessage { date_ms: 1, category: cat("notifications"), ..msg("c4", "T4") },
-                ParsedMessage { date_ms: 2, category: cat("people"), ..msg("c5", "T4") }, // latest decides
+                ParsedMessage { category: Category::People, ..msg("c1", "T1") },
+                ParsedMessage { category: Category::Notifications, ..msg("c2", "T2") },
+                ParsedMessage { category: Category::People, important: true, ..msg("c3", "T3") },
+                ParsedMessage { date_ms: 1, category: Category::Notifications, ..msg("c4", "T4") },
+                ParsedMessage { date_ms: 2, category: Category::People, ..msg("c5", "T4") }, // latest decides
             ],
         )
         .unwrap();
@@ -141,7 +140,7 @@ fn smart_inbox_splits_into_category_groups_and_important_threads() {
         .store
         .list_threads(&q(
             Some(A),
-            ThreadListView::Inbox { include_archived: false, category: Some("people".into()), important_only: false },
+            ThreadListView::Inbox { include_archived: false, category: Some(Category::People), important_only: false },
         ))
         .unwrap();
     assert_eq!(sorted(keys(&people)), strings(&["T1", "T4"]));
@@ -230,7 +229,7 @@ fn inbox_overview_buckets_by_category_with_per_address_chips() {
     let t = setup();
     let n = |id: &str, th: &str, d: i64, addr: &str, name: &str, seen: bool| ParsedMessage {
         date_ms: d,
-        category: "notifications".into(),
+        category: Category::Notifications,
         from_addr: addr.into(),
         from_name: Some(name.into()),
         seen,
@@ -243,9 +242,9 @@ fn inbox_overview_buckets_by_category_with_per_address_chips() {
                 n("o1", "T1", 3, "news@a.com", "A News", false),
                 n("o2", "T2", 2, "news@a.com", "A News", true),
                 n("o3", "T3", 1, "alerts@b.com", "B", true),
-                ParsedMessage { category: "people".into(), important: true, ..msg("o4", "T4") },
+                ParsedMessage { category: Category::People, important: true, ..msg("o4", "T4") },
                 ParsedMessage {
-                    category: "people".into(),
+                    category: Category::People,
                     from_addr: "pal@c.com".into(),
                     from_name: Some("Pal".into()),
                     ..msg("o5", "T5")
@@ -254,7 +253,7 @@ fn inbox_overview_buckets_by_category_with_per_address_chips() {
         )
         .unwrap();
     let ov = t.store.inbox_overview(Some(A), false).unwrap();
-    assert_eq!(ov.groups.iter().map(|g| g.category.clone()).collect::<Vec<_>>(), strings(&["notifications", "people"]));
+    assert_eq!(ov.groups.iter().map(|g| g.category).collect::<Vec<_>>(), vec![Category::Notifications, Category::People]);
     let notif = &ov.groups[0];
     assert_eq!((notif.count, notif.unread), (3, 1));
     assert_eq!(
@@ -358,7 +357,7 @@ fn toggle_archive_archives_the_inbox_or_restores_the_archive() {
     )
     .unwrap();
     assert_eq!(db.resolve_thread_action(&tref("T1"), ThreadAction::ToggleArchive).unwrap(), vec![ra(MailAction::Archive, None, &["r1"])]);
-    db.apply_local_action(A, &strings(&["r1"]), "archive", None).unwrap();
+    db.apply_local_action(A, &strings(&["r1"]), MailAction::Archive, None).unwrap();
     assert_eq!(
         db.resolve_thread_action(&tref("T1"), ThreadAction::ToggleArchive).unwrap(),
         vec![ra(MailAction::Unarchive, None, &["r1", "r2"])]
@@ -375,7 +374,7 @@ fn flag_and_seen_toggles_look_at_the_whole_conversation() {
     assert_eq!(r(ThreadAction::ToggleFlagged), vec![ra(MailAction::Flagged, Some(false), &["r1", "r2"])]);
     assert_eq!(r(ThreadAction::ToggleSeen), vec![ra(MailAction::Seen, Some(true), &["r1", "r2"])]);
     assert_eq!(r(ThreadAction::MarkSeen), vec![ra(MailAction::Seen, Some(true), &["r2"])]);
-    db.apply_local_action(A, &strings(&["r2"]), "seen", Some(true)).unwrap();
+    db.apply_local_action(A, &strings(&["r2"]), MailAction::Seen, Some(true)).unwrap();
     assert_eq!(r(ThreadAction::MarkSeen), vec![]);
 }
 

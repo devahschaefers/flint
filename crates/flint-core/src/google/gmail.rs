@@ -13,7 +13,7 @@ use crate::google::oauth::TokenSource;
 use crate::storage::html_to_text::best_plain_text;
 use crate::attachments::{guess_inline, mark_inline};
 use crate::imap::parse::is_file_part;
-use crate::types::{Attachment, Folder, Mailbox};
+use crate::types::{Attachment, Category, Folder, Mailbox};
 use async_trait::async_trait;
 use base64::Engine as _;
 use regex::Regex;
@@ -849,18 +849,18 @@ pub fn labels_to_state(labels: &[String]) -> LabelState {
     LabelState { folder, seen: !has("UNREAD"), flagged: has("STARRED"), important: has("IMPORTANT") }
 }
 
-pub fn category_of(labels: &[String], has_calendar: bool) -> &'static str {
+pub fn category_of(labels: &[String], has_calendar: bool) -> Category {
     let has = |l: &str| labels.iter().any(|x| x == l);
     if has_calendar {
-        return "invites";
+        return Category::Invites;
     }
     if has("CATEGORY_PERSONAL") {
-        return "people";
+        return Category::People;
     }
     if has("CATEGORY_UPDATES") || has("CATEGORY_PROMOTIONS") || has("CATEGORY_SOCIAL") || has("CATEGORY_FORUMS") {
-        return "notifications";
+        return Category::Notifications;
     }
-    "people"
+    Category::People
 }
 
 fn now_ms() -> i64 {
@@ -925,7 +925,7 @@ pub fn parse_gmail_message(res: &GmailMessage, body_state: BodyState) -> ParsedM
         folder: state.folder,
         seen: state.seen,
         flagged: state.flagged,
-        category: category_of(labels, bodies.has_calendar).to_string(),
+        category: category_of(labels, bodies.has_calendar),
         important: state.important,
         attachments,
     }
@@ -1048,10 +1048,10 @@ mod tests {
         assert_eq!(labels_to_state(&l(&["SENT"])).folder, Folder::Sent);
         let s = labels_to_state(&l(&["STARRED", "IMPORTANT"]));
         assert_eq!((s.folder, s.seen, s.flagged, s.important), (Folder::Archive, true, true, true));
-        assert_eq!(category_of(&l(&["CATEGORY_PROMOTIONS"]), false), "notifications");
-        assert_eq!(category_of(&l(&["CATEGORY_PERSONAL", "CATEGORY_UPDATES"]), false), "people");
-        assert_eq!(category_of(&l(&["CATEGORY_UPDATES"]), true), "invites");
-        assert_eq!(category_of(&[], false), "people");
+        assert_eq!(category_of(&l(&["CATEGORY_PROMOTIONS"]), false), Category::Notifications);
+        assert_eq!(category_of(&l(&["CATEGORY_PERSONAL", "CATEGORY_UPDATES"]), false), Category::People);
+        assert_eq!(category_of(&l(&["CATEGORY_UPDATES"]), true), Category::Invites);
+        assert_eq!(category_of(&[], false), Category::People);
     }
 
     #[test]

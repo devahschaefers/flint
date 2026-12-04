@@ -80,7 +80,7 @@ impl FlintApp {
 
         let content = match self.view.clone() {
             Screen::Inbox => self.render_inbox(cx),
-            Screen::Group(category) => self.render_group(&category, cx),
+            Screen::Group(category) => self.render_group(category, cx),
             Screen::Folder(FolderView::Drafts) => self.render_drafts(cx),
             Screen::Folder(folder) => self.render_folder(folder, cx),
             _ => div().into_any_element(),
@@ -154,12 +154,11 @@ impl FlintApp {
         col.into_any_element()
     }
 
-    fn render_group(&mut self, category: &str, cx: &mut Context<Self>) -> AnyElement {
-        let title = category_label(category);
+    fn render_group(&mut self, category: Category, cx: &mut Context<Self>) -> AnyElement {
+        let title = category.label();
         let Some(list) = self.list() else { return div().into_any_element() };
         let threads = list.threads.clone();
         let empty = threads.is_empty() && list.loaded_once && !list.loading;
-        let cat = category.to_string();
         div()
             .child(
                 top_row()
@@ -171,13 +170,13 @@ impl FlintApp {
                             "Mark all done",
                             false,
                             Box::new(cx.listener(move |this, _, window, cx| {
-                                this.archive_group(cat.clone(), cx);
+                                this.archive_group(category, cx);
                                 this.go_inbox(window, cx);
                             })),
                         )))
                     }),
             )
-            .child(page_title(title.clone()).mt(px(12.)))
+            .child(page_title(title).mt(px(12.)))
             .children(self.thread_sections(&threads, cx))
             .when(empty, |d| d.child(empty_notice(format!("Nothing in {title}"))))
             .into_any_element()
@@ -252,7 +251,7 @@ impl FlintApp {
     /// "← Inbox", or wherever the reader came from
     pub fn back_link(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let label = match &self.prev_view {
-            Some(Screen::Group(c)) => category_label(c),
+            Some(Screen::Group(c)) => c.label().to_string(),
             Some(Screen::Folder(f)) => f.title().to_string(),
             _ => "Inbox".to_string(),
         };
@@ -404,11 +403,11 @@ impl FlintApp {
     /// One smart-inbox bundle as a quiet line: who, what's new, an arrow
     fn bundle_row(&mut self, ix: usize, group: &InboxGroup, cx: &mut Context<Self>) -> AnyElement {
         const STACK_SHOWN: usize = 3;
-        let label = category_label(&group.category);
+        let label = group.category.label();
         let shown: Vec<_> = group.chips.iter().take(STACK_SHOWN).collect();
         let more = group.chips.len().saturating_sub(shown.len());
         let contacts = self.contacts.clone();
-        let (open_cat, done_cat) = (group.category.clone(), group.category.clone());
+        let category = group.category;
 
         // Each disc rings itself in the row's ground so the overlap reads on hover too
         let ring = if self.hovered_row == Some(("bundle", ix)) { ROW } else { BG };
@@ -438,7 +437,7 @@ impl FlintApp {
             .text_size(px(14.5))
             .text_color(c(MUTED))
             .hover(|s| s.bg(c(ROW)).text_color(c(INK)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_group(open_cat.clone(), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_group(category, window, cx)))
             .child(div().whitespace_nowrap().child(label))
             .child(if group.unread > 0 {
                 div().whitespace_nowrap().text_size(px(13.)).text_color(c(ACCENT)).child(format!("{} new", group.unread))
@@ -451,7 +450,7 @@ impl FlintApp {
                     ("bundle-done", ix),
                     "Mark all done",
                     false,
-                    Box::new(cx.listener(move |this, _, _, cx| this.archive_group(done_cat.clone(), cx))),
+                    Box::new(cx.listener(move |this, _, _, cx| this.archive_group(category, cx))),
                 )))
             })
             .child(stack)

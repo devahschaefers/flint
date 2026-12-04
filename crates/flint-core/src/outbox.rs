@@ -116,7 +116,7 @@ impl Outbox {
         if gmail_ids.is_empty() {
             return Ok(());
         }
-        self.db.apply_local_action(account_id, gmail_ids, action.as_str(), value)?;
+        self.db.apply_local_action(account_id, gmail_ids, action, value)?;
         self.db.enqueue_op(account_id, OpKind::Action, &ActionPayload { gmail_ids, action: action.as_str(), value }, None)?;
         self.changed();
         self.kick(0);
@@ -565,7 +565,7 @@ impl Outbox {
             Err(e) => {
                 let text = error_text(&e);
                 let hdr = op.payload_str("messageIdHdr");
-                let kind = crate::db::op_kind_str(op.kind);
+                let kind = op.kind;
                 if is_transient(&e) {
                     log::warn!("[outbox] {kind} #{} deferred: {text}", op.id);
                     self.db.defer_op(op.id, &text, self.db.now() + backoff(op.attempts))?;

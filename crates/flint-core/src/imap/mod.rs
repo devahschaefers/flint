@@ -353,7 +353,7 @@ impl ImapClient {
     }
 
     fn roles(&self) -> GResult<HashMap<String, Role>> {
-        Ok(self.db.imap_mailboxes(&self.account_id).map_err(db_err)?.into_iter().map(|m| (m.name, Role::parse(&m.role))).collect())
+        Ok(self.db.imap_mailboxes(&self.account_id).map_err(db_err)?.into_iter().map(|m| (m.name, m.role)).collect())
     }
 
     fn copies(&self, key: &str) -> GResult<Vec<ImapCopy>> {
@@ -409,12 +409,12 @@ impl ImapClient {
         for (name, role) in assigned {
             let mut row = stored.iter().find(|s| s.name == name).cloned().unwrap_or(ImapMailboxRow {
                 name: name.clone(),
-                role: role.as_str().into(),
+                role,
                 uidvalidity: 0,
                 uidnext: 0,
                 modseq: 0,
             });
-            row.role = role.as_str().into();
+            row.role = role;
             self.scan_mailbox(c, row, initial).await?;
         }
         Ok(())
@@ -527,7 +527,7 @@ impl ImapClient {
     /// The mailbox for a role, created (with iCloud's name) when missing
     async fn mailbox_for(&self, c: &mut Conn, role: Role) -> GResult<String> {
         let rows = self.db.imap_mailboxes(&self.account_id).map_err(db_err)?;
-        if let Some(m) = rows.iter().find(|m| Role::parse(&m.role) == role) {
+        if let Some(m) = rows.iter().find(|m| m.role == role) {
             return Ok(m.name.clone());
         }
         let name = role.default_name().to_string();
@@ -540,7 +540,7 @@ impl ImapClient {
         self.db
             .put_imap_mailbox(
                 &self.account_id,
-                &ImapMailboxRow { name: name.clone(), role: role.as_str().into(), uidvalidity: st.uid_validity.unwrap_or(0), uidnext: 0, modseq: 0 },
+                &ImapMailboxRow { name: name.clone(), role, uidvalidity: st.uid_validity.unwrap_or(0), uidnext: 0, modseq: 0 },
             )
             .map_err(db_err)?;
         Ok(name)

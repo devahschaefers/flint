@@ -319,10 +319,9 @@ impl FlintApp {
                     .child(avatar(initials_of(&a.name), parse_hex(&a.color), ROW_AVATAR))
                     .child(div().truncate().text_size(px(14.5)).text_color(c(STRONG)).child(a.name.clone()))
                     .child(spacer())
-                    .child(div().truncate().text_size(px(13.)).text_color(c(META)).child(match a.provider.as_str() {
-                        "gmail" => a.email.clone(),
-                        "icloud" => format!("{} · iCloud", a.email),
-                        _ => format!("{} · IMAP", a.email),
+                    .child(div().truncate().text_size(px(13.)).text_color(c(META)).child(match a.provider {
+                        Provider::Gmail => a.email.clone(),
+                        p => format!("{} · {}", a.email, p.label()),
                     }))
                     .when_some(st, |d, st| {
                         d.child(

@@ -31,31 +31,17 @@ pub enum Role {
     Other,
 }
 
+crate::types::text_enum!(Role, fallback = Role::Other, {
+    Inbox => "inbox",
+    Archive => "archive",
+    Sent => "sent",
+    Drafts => "drafts",
+    Trash => "trash",
+    Junk => "junk",
+    Other => "other",
+});
+
 impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Inbox => "inbox",
-            Role::Archive => "archive",
-            Role::Sent => "sent",
-            Role::Drafts => "drafts",
-            Role::Trash => "trash",
-            Role::Junk => "junk",
-            Role::Other => "other",
-        }
-    }
-
-    pub fn parse(s: &str) -> Role {
-        match s {
-            "inbox" => Role::Inbox,
-            "archive" => Role::Archive,
-            "sent" => Role::Sent,
-            "drafts" => Role::Drafts,
-            "trash" => Role::Trash,
-            "junk" => Role::Junk,
-            _ => Role::Other,
-        }
-    }
-
     /// The name to create when the server has no mailbox for this role (iCloud's)
     pub fn default_name(self) -> &'static str {
         match self {

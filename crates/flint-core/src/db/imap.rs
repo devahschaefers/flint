@@ -4,6 +4,8 @@
 //! that hold it on the server. UIDs change when a message moves; keys don't.
 
 use super::Db;
+use crate::imap::mailboxes::Role;
+use crate::types::Provider;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -39,8 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_imap_uids_key ON imap_uids(account_id, msg_key);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapMailboxRow {
     pub name: String,
-    /// `crate::imap::mailboxes::Role` as text
-    pub role: String,
+    pub role: Role,
     pub uidvalidity: u32,
     pub uidnext: u32,
     pub modseq: u64,
@@ -65,7 +66,7 @@ pub struct ImapCopy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapCopyRole {
     pub key: String,
-    pub role: String,
+    pub role: Role,
     pub flags: u8,
     pub announced: bool,
 }
@@ -106,14 +107,14 @@ pub struct ImapScanResult {
 }
 
 impl Db {
-    pub fn set_account_provider(&self, account_id: &str, provider: &str) -> Result<()> {
+    pub fn set_account_provider(&self, account_id: &str, provider: Provider) -> Result<()> {
         self.write(|c| {
             c.execute("UPDATE accounts SET provider = ? WHERE id = ?", params![provider, account_id])?;
             Ok(())
         })
     }
 
-    pub fn account_provider(&self, account_id: &str) -> Result<Option<String>> {
+    pub fn account_provider(&self, account_id: &str) -> Result<Option<Provider>> {
         self.read(|c| {
             Ok(c.query_row("SELECT provider FROM accounts WHERE id = ?", [account_id], |r| r.get(0)).optional()?)
         })

@@ -118,19 +118,10 @@ impl FolderView {
     }
 }
 
-pub fn category_label(category: &str) -> String {
-    match category {
-        "notifications" => "Notifications".into(),
-        "people" => "People".into(),
-        "invites" => "Invites".into(),
-        other => other.to_string(),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
-    Group(String),
+    Group(Category),
     Folder(FolderView),
     Thread(ThreadRef),
     Settings,
@@ -520,7 +511,7 @@ impl FlintApp {
             }),
             Screen::Group(category) => Some(ThreadListView::Inbox {
                 include_archived,
-                category: Some(category.clone()),
+                category: Some(*category),
                 important_only: false,
             }),
             Screen::Folder(FolderView::Pins) => Some(ThreadListView::Pins),
@@ -750,7 +741,7 @@ impl FlintApp {
         self.enter(Screen::Inbox, window, cx);
     }
 
-    pub fn open_group(&mut self, category: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_group(&mut self, category: Category, window: &mut Window, cx: &mut Context<Self>) {
         self.enter(Screen::Group(category), window, cx);
     }
 
@@ -846,11 +837,11 @@ impl FlintApp {
             return;
         }
         let filter = self.row_filter();
-        let swept: Vec<String> = if removes_from(ThreadAction::Archive, &self.view, self.hide_done) {
+        let swept: Vec<Category> = if removes_from(ThreadAction::Archive, &self.view, self.hide_done) {
             self.sweeps
                 .iter()
                 .filter_map(|w| match &w.rule {
-                    SweepRule::Category(c) => Some(c.clone()),
+                    SweepRule::Category(c) => Some(*c),
                     SweepRule::Section(..) => None,
                 })
                 .collect()
@@ -916,13 +907,13 @@ impl FlintApp {
     }
 
     /// "Mark all done" for a smart-inbox group: every conversation in it
-    pub fn archive_group(&mut self, category: String, cx: &mut Context<Self>) {
+    pub fn archive_group(&mut self, category: Category, cx: &mut Context<Self>) {
         if !self.connected() {
             return;
         }
         let scope = self.scope();
         let include_archived = !self.hide_done;
-        let sweep = self.start_sweep(SweepRule::Category(category.clone()));
+        let sweep = self.start_sweep(SweepRule::Category(category));
         cx.notify();
         self.bg(
             cx,
@@ -934,7 +925,7 @@ impl FlintApp {
                         account_id: scope.clone(),
                         view: ThreadListView::Inbox {
                             include_archived,
-                            category: Some(category.clone()),
+                            category: Some(category),
                             important_only: false,
                         },
                         cursor,
@@ -1153,7 +1144,7 @@ impl FlintApp {
             in_reply_to: parent,
             references,
             thread_id: in_thread.iter().rev().find_map(|m| m.thread_id.clone()),
-            category: Some(latest.category.clone()),
+            category: Some(latest.category),
         };
         let send_after = now_ms() + UNDO_SEND_MS;
         self.run(cx, "send reply", move |engine| engine.queue_send(input, send_after).map(|_| ()));
@@ -1215,7 +1206,7 @@ impl FlintApp {
             in_reply_to: existing.and_then(|m| m.in_reply_to.clone()),
             references: existing.map(|m| m.references.clone()).unwrap_or_default(),
             thread_id: existing.and_then(|m| m.thread_id.clone()),
-            category: Some(existing.map(|m| m.category.clone()).unwrap_or_else(|| "people".into())),
+            category: Some(existing.map(|m| m.category).unwrap_or_default()),
         })
     }
 
@@ -1401,7 +1392,7 @@ enum SweepRule {
     /// One date section of one list
     Section(Screen, DateBucket),
     /// A smart-inbox group: its page, and its bundle on the inbox
-    Category(String),
+    Category(Category),
 }
 
 /// Rows to leave off the list: refs a pending action took off, and sweeps
