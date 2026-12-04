@@ -269,6 +269,9 @@ pub struct FlintApp {
     toast_seq: u64,
     pub context_menu: Option<ContextMenu>,
     pub hovered_row: Option<(&'static str, usize)>,
+    /// The date section whose "Mark all done" check is under the pointer: its
+    /// rows show their checks, strung together, before the click
+    pub done_preview: Option<usize>,
     /// Conversations laid out ahead from the list, oldest first
     pub warm: Vec<crate::views::mailview::WarmThread>,
     /// The row the pointer rests on, and which rest it is
@@ -341,6 +344,7 @@ impl FlintApp {
             toast_seq: 0,
             context_menu: None,
             hovered_row: None,
+            done_preview: None,
             warm: Vec::new(),
             warm_hover: None,
             warm_seq: 0,
@@ -681,6 +685,7 @@ impl FlintApp {
         self.popover = None;
         self.context_menu = None;
         self.hovered_row = None;
+        self.done_preview = None;
         if let PageState::Thread(t) = &self.page {
             let (r, text) = (t.thread_ref.clone(), t.reply_text.clone());
             if text.trim().is_empty() {

@@ -26,9 +26,14 @@ pub fn avatar(initials: impl Into<SharedString>, color: u32, size: f32) -> Div {
         .child(initials.into())
 }
 
-/// Section label ("Today", "Yesterday"); whitespace above separates. A row so
-/// a section can carry an action on the right ("Mark all done").
+/// Section label ("Today", "Yesterday"); whitespace above separates
 pub fn section_label(label: impl Into<SharedString>) -> Div {
+    section_row().child(label.into())
+}
+
+/// The row a section label sits in, empty, for headers that carry more than
+/// the label (the thread lists' "Mark all done" check in the left gutter)
+pub fn section_row() -> Div {
     div()
         .mt(px(28.))
         .mb(px(4.))
@@ -37,7 +42,6 @@ pub fn section_label(label: impl Into<SharedString>) -> Div {
         .h(px(26.))
         .text_size(px(13.5))
         .text_color(c(META))
-        .child(label.into())
 }
 
 /// The first row of a page: back link on the left, actions on the right, all

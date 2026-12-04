@@ -26,6 +26,15 @@ impl FlintApp {
         cx.notify();
     }
 
+    fn set_done_preview(&mut self, section: usize, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.done_preview = Some(section);
+        } else if self.done_preview == Some(section) {
+            self.done_preview = None;
+        }
+        cx.notify();
+    }
+
     /// Tallest a popover can be and still fit inside its 12px window margin
     pub fn popover_max_height(&self) -> Pixels {
         (self.viewport.height - px(24.)).max(px(1.))
@@ -221,6 +230,7 @@ impl FlintApp {
         let mut out = Vec::new();
         let mut ix = 0;
         let clearable = matches!(self.view, Screen::Inbox | Screen::Group(_));
+        let has_more = self.list().is_some_and(|l| l.has_more);
         let sections = group_by_bucket(threads, |t| t.latest_date_ms);
         let last = sections.len().saturating_sub(1);
         for (si, (bucket, items)) in sections.into_iter().enumerate() {
@@ -229,19 +239,55 @@ impl FlintApp {
             let open_ended = si == last;
             let key = ("section", si);
             let show_action = clearable && !refs.is_empty() && self.hovered_row == Some(key);
-            let header = section_label(bucket.label())
+            let preview = show_action && self.done_preview == Some(si);
+            let label: SharedString = match (preview, open_ended && has_more) {
+                (false, _) => bucket.label().into(),
+                (true, false) => format!("Mark all done ({})", refs.len()).into(),
+                (true, true) => "Mark all done".into(),
+            };
+            // "Mark all done" is a check in the left gutter, level with each
+            // row's Done; hovering the label shows it, hovering it previews
+            // the rows it takes
+            // The string from the header's check down to the last row it takes
+            let last_done = items.iter().rposition(|t| can_mark_done(t)).unwrap_or(0);
+            let header = section_row()
                 .id(key)
-                .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(key, *h, cx)));
-            let mut section = div().child(header.when(show_action, |d| {
-                d.child(spacer()).child(trailing_actions().child(text_action(
-                    ("section-done", si),
-                    "Mark all done",
-                    false,
-                    Box::new(cx.listener(move |this, _, _, cx| this.section_done(bucket, refs.clone(), open_ended, cx))),
-                )))
-            }));
+                .relative()
+                .ml(px(-12. - ROW_GUTTER))
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_row_hover(key, *h, cx)))
+                .when(preview, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(ROW_GUTTER / 2. - 1.))
+                            .top(px(SECTION_ROW / 2.))
+                            .w(px(2.))
+                            .h(px(SECTION_ROW / 2. + SECTION_GAP + last_done as f32 * ROW_HEIGHT + ROW_HEIGHT / 2.))
+                            .bg(c(ACCENT_DIM)),
+                    )
+                })
+                .child(div().w(px(ROW_GUTTER)).h_full().flex_none().when(show_action, |d| {
+                    d.child(
+                        div()
+                            .id(("section-done", si))
+                            .group("row-done")
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| this.set_done_preview(si, *h, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.hovered_row = None;
+                                this.done_preview = None;
+                                this.section_done(bucket, refs.clone(), open_ended, cx)
+                            }))
+                            .child(done_check(false)),
+                    )
+                }))
+                .child(div().pl(px(12.)).when(preview, |d| d.text_color(c(STRONG))).child(label));
+            let mut section = div().child(header);
             for thread in items {
-                section = section.child(self.thread_row(ix, thread, cx));
+                section = section.child(self.thread_row(ix, thread, preview, cx));
                 ix += 1;
             }
             out.push(section.into_any_element());
@@ -461,7 +507,8 @@ impl FlintApp {
 
     /// One conversation: avatar, sender, subject, date; hover swaps the date
     /// for Done · Pin · Open; right-click has the rest
-    fn thread_row(&mut self, ix: usize, t: &WireThread, cx: &mut Context<Self>) -> AnyElement {
+    /// `previewing`: its section's "Mark all done" is under the pointer
+    fn thread_row(&mut self, ix: usize, t: &WireThread, previewing: bool, cx: &mut Context<Self>) -> AnyElement {
         let contacts = self.contacts.clone();
         let r = t.thread_ref();
         // Avatar identity is address-keyed: the counterpart, else the first recipient
@@ -546,6 +593,7 @@ impl FlintApp {
             .items_center()
             .justify_center()
             .map(|d| match (hovered, done_ref) {
+                (_, Some(_)) if previewing => d.child(done_check(true)),
                 (true, Some(r)) => d.child(
                     div()
                         .id(("row-done", ix))
@@ -558,24 +606,7 @@ impl FlintApp {
                             cx.stop_propagation();
                             this.done(r.clone(), cx)
                         }))
-                        .child(
-                            div()
-                                .size(px(DONE_CHECK))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .border(px(1.5))
-                                .border_color(c(HINT))
-                                .group_hover("row-done", |s| s.bg(c(ACCENT)).border_color(c(ACCENT)))
-                                .child(
-                                    svg()
-                                        .path("icons/check.svg")
-                                        .size(px(DONE_CHECK - 8.))
-                                        .text_color(c(META))
-                                        .group_hover("row-done", |s| s.text_color(c(ON_ACCENT))),
-                                ),
-                        ),
+                        .child(done_check(false)),
                 ),
                 _ if unread => d.child(div().size(px(UNREAD_DOT)).rounded_full().bg(c(ACCENT))),
                 _ => d,
@@ -791,6 +822,41 @@ pub fn can_mark_done(t: &WireThread) -> bool {
 pub fn empty_notice(text: impl Into<SharedString>) -> Div {
     div().py(px(60.)).text_center().text_size(px(14.)).text_color(c(META)).child(text.into())
 }
+
+/// The round Done check of the left gutter. Hollow until the "row-done" group
+/// under it is hovered; `previewed` fills it in a quieter blue, for rows a
+/// hovered "Mark all done" would take.
+fn done_check(previewed: bool) -> Div {
+    div()
+        .size(px(DONE_CHECK))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border(px(1.5))
+        .map(|d| {
+            if previewed {
+                d.bg(c(ACCENT_DIM)).border_color(c(ACCENT_DIM))
+            } else {
+                d.border_color(c(HINT)).group_hover("row-done", |s| s.bg(c(ACCENT)).border_color(c(ACCENT)))
+            }
+        })
+        .child(svg().path("icons/check.svg").size(px(DONE_CHECK - 8.)).map(|s| {
+            if previewed {
+                s.text_color(c(ACCENT_LIGHT))
+            } else {
+                s.text_color(c(META)).group_hover("row-done", |s| s.text_color(c(ON_ACCENT)))
+            }
+        }))
+}
+
+/// Section header geometry (see `section_row`): row height, margin below;
+/// places the preview string's ends on the checks' centres
+const SECTION_ROW: f32 = 26.;
+const SECTION_GAP: f32 = 4.;
+/// The accent at about a third over the page ground, opaque so the preview
+/// string runs behind the checks rather than through them
+const ACCENT_DIM: u32 = 0x344562;
 
 const UNREAD_DOT: f32 = 7.;
 /// Slot left of a thread row's hover ground, holding the dot or the Done check
