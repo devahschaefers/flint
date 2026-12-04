@@ -6,7 +6,7 @@ use crate::storage::bodies::{decode_body, encode_body, stored_size, StoredBody, 
 use crate::storage::html_to_text::best_plain_text;
 use crate::storage::search::build_match_expression;
 use crate::types::{
-    text_enum, AccountId, Attachment, Category, DraftId, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
+    text_enum, AccountId, Attachment, Category, DraftId, DraftRow, Folder, LocalMessageInput, MailAction, Mailbox, MessageId,
     MessageState, MsgIdHeader, PrefetchCandidate, RemoteId, ThreadKey,
     SenderReads, WireMessage,
 };
@@ -784,17 +784,33 @@ impl Db {
     }
 
     /// Drafts, newest first (shown as individual messages)
-    pub fn list_draft_messages(&self, account_id: Option<&AccountId>) -> Result<Vec<WireMessage>> {
+    /// The Drafts list, newest first; bodies stay on disk until one is opened
+    pub fn list_draft_rows(&self, account_id: Option<&AccountId>) -> Result<Vec<DraftRow>> {
         self.read(|c| {
-            Ok(query_messages(
-                c,
-                "WHERE folder = 'drafts' AND (@accountId IS NULL OR account_id = @accountId)
+            let mut stmt = c.prepare_cached(
+                "SELECT id, account_id, message_id_hdr, to_json, subject, date FROM messages
+                 WHERE folder = 'drafts' AND (@accountId IS NULL OR account_id = @accountId)
                  ORDER BY date DESC LIMIT 500",
-                named_params! {"@accountId": account_id},
-            )?
-            .into_iter()
-            .map(MessageRow::into_wire)
-            .collect())
+            )?;
+            let rows = stmt.query_map(named_params! {"@accountId": account_id}, |r| {
+                Ok(DraftRow {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    message_id_hdr: r.get(2)?,
+                    to: from_json(&r.get::<_, String>(3)?, "to"),
+                    subject: r.get(4)?,
+                    date_ms: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// One message by its row, with its attachments
+    pub fn get_message_wire_by_id(&self, id: MessageId) -> Result<Option<WireMessage>> {
+        self.read(|c| {
+            let rows = query_messages(c, "WHERE id = ?", [id])?;
+            Ok(into_wire_with_attachments(c, rows)?.into_iter().next())
         })
     }
 

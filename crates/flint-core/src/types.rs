@@ -293,6 +293,18 @@ pub struct WireMessage {
     pub attachments_known: bool,
 }
 
+/// A row of the Drafts list: what it shows, without the body. Opening one
+/// reads the full message by `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftRow {
+    pub id: MessageId,
+    pub account_id: AccountId,
+    pub message_id_hdr: Option<MsgIdHeader>,
+    pub to: Vec<Mailbox>,
+    pub subject: String,
+    pub date_ms: i64,
+}
+
 impl WireMessage {
     /// The attachments offered as files (inline images the body shows are not)
     pub fn file_attachments(&self) -> impl Iterator<Item = &Attachment> {

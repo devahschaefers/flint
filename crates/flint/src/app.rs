@@ -155,9 +155,11 @@ pub struct ContextMenu {
 
 /// One thread list (inbox, a smart-inbox group, a folder) and its pages
 pub struct ListPage {
-    pub overview: Option<InboxOverview>,
-    pub threads: Vec<WireThread>,
-    pub drafts: Vec<WireMessage>,
+    /// Shared with each render, which takes a reference count rather than
+    /// a copy of the rows; writers go through `Rc::make_mut`
+    pub overview: Option<Rc<InboxOverview>>,
+    pub threads: Rc<Vec<WireThread>>,
+    pub drafts: Rc<Vec<DraftRow>>,
     pub cursor: Option<ThreadCursor>,
     pub has_more: bool,
     pub loading: bool,
@@ -176,8 +178,8 @@ impl ListPage {
     fn new() -> Self {
         ListPage {
             overview: None,
-            threads: Vec::new(),
-            drafts: Vec::new(),
+            threads: Rc::default(),
+            drafts: Rc::default(),
             cursor: None,
             has_more: false,
             loading: true,
@@ -197,7 +199,7 @@ pub enum PageState {
 }
 
 /// What one list reload brings back: overview, threads, next cursor, drafts
-type ListLoad = (Option<InboxOverview>, Vec<WireThread>, Option<ThreadCursor>, Vec<WireMessage>);
+type ListLoad = (Option<InboxOverview>, Vec<WireThread>, Option<ThreadCursor>, Vec<DraftRow>);
 
 pub const THREAD_PAGE: usize = 50;
 /// Undo window before a reply actually leaves the machine
@@ -597,11 +599,11 @@ impl FlintApp {
                         list.loaded_once = true;
                         match result {
                             Ok((overview, threads, cursor, drafts)) => {
-                                list.overview = overview;
+                                list.overview = overview.map(Rc::new);
                                 list.has_more = cursor.is_some();
-                                list.threads = threads;
+                                list.threads = Rc::new(threads);
                                 list.cursor = cursor;
-                                list.drafts = drafts;
+                                list.drafts = Rc::new(drafts);
                             }
                             Err(err) => log::error!("thread list failed: {err:#}"),
                         }
@@ -662,7 +664,7 @@ impl FlintApp {
                 list.loading = false;
                 match result {
                     Ok(page) => {
-                        list.threads.extend(page.threads);
+                        Rc::make_mut(&mut list.threads).extend(page.threads);
                         list.has_more = page.next_cursor.is_some();
                         list.cursor = page.next_cursor;
                     }
@@ -850,9 +852,9 @@ impl FlintApp {
         };
         let PageState::List(list) = &mut self.page else { return };
         let now = chrono::Local::now();
-        list.threads.retain(|t| filter.shows(t, now));
+        Rc::make_mut(&mut list.threads).retain(|t| filter.shows(t, now));
         if let Some(overview) = &mut list.overview {
-            overview.groups.retain(|g| !swept.contains(&g.category));
+            Rc::make_mut(overview).groups.retain(|g| !swept.contains(&g.category));
         }
     }
 
@@ -1041,7 +1043,7 @@ impl FlintApp {
                 // the section follow straight on from it
                 if let PageState::List(list) = &mut this.page {
                     if this.view == screen && list.seq == seq {
-                        list.threads.extend(after);
+                        Rc::make_mut(&mut list.threads).extend(after);
                         list.has_more = cursor.is_some();
                         list.cursor = cursor;
                         list.loading = false;

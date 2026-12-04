@@ -410,6 +410,9 @@ fn drafts_list_and_message_by_header() {
     let drafts = t.store.list_drafts(None).unwrap();
     assert_eq!(drafts.iter().map(|m| m.subject.clone()).collect::<Vec<_>>(), strings(&["local", "Subject d1"]));
     assert_eq!(t.store.list_drafts(Some(&"nobody".into())).unwrap(), vec![]);
+    let local = t.store.message(drafts[0].id).unwrap().unwrap();
+    assert_eq!((local.body_text.as_str(), local.message_id_hdr.as_deref()), ("x", Some("<d2@flint.local>")));
+    assert_eq!(drafts[0].message_id_hdr, local.message_id_hdr);
     let m = t.store.message_by_hdr(&A.into(), &"<d2@flint.local>".into()).unwrap().unwrap();
     assert_eq!(m.thread_key, "<d2@flint.local>");
     assert_eq!(m.state, MessageState::Draft);

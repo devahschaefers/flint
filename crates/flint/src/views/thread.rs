@@ -39,7 +39,8 @@ pub enum ReplyMode {
 
 pub struct ThreadState {
     pub thread_ref: ThreadRef,
-    pub messages: Vec<WireMessage>,
+    /// Shared with each render and send, which take a reference count
+    pub messages: Rc<[WireMessage]>,
     pub loaded: bool,
     seq: u64,
     expanded: MessageSet,
@@ -66,7 +67,7 @@ impl ThreadState {
     /// refreshed by the usual load
     pub fn adopt(&mut self, w: crate::views::mailview::WarmThread) {
         if !w.messages.is_empty() {
-            self.messages = w.messages;
+            self.messages = w.messages.into();
             self.loaded = true;
         }
         self.html.extend(w.html);
@@ -90,7 +91,7 @@ impl ThreadState {
         });
         ThreadState {
             thread_ref,
-            messages: Vec::new(),
+            messages: Rc::from([]),
             loaded: false,
             seq: 0,
             expanded: MessageSet::default(),
@@ -125,7 +126,7 @@ impl FlintApp {
                 match result {
                     Ok(mut messages) => {
                         messages.sort_by_key(|m| m.date_ms);
-                        t.messages = messages;
+                        t.messages = messages.into();
                     }
                     Err(err) => log::error!("thread load failed: {err:#}"),
                 }
@@ -171,7 +172,7 @@ impl FlintApp {
             return self.page("page-thread", top_row().child(back));
         }
 
-        let latest = messages.last().cloned().unwrap();
+        let latest = messages.last().unwrap();
         let subject = Some(normalize_subject(&messages[0].subject)).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no subject)".into());
         let flagged = messages.iter().any(|m| m.flagged);
         let in_inbox = messages.iter().any(|m| m.folder == Folder::Inbox);

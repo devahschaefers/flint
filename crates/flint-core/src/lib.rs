@@ -129,8 +129,13 @@ impl Store {
     }
 
     /// Drafts as individual messages, newest first
-    pub fn list_drafts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireMessage>> {
-        self.db.list_draft_messages(account_id)
+    pub fn list_drafts(&self, account_id: Option<&AccountId>) -> Result<Vec<DraftRow>> {
+        self.db.list_draft_rows(account_id)
+    }
+
+    /// One message in full, by its row (a draft opened from the list)
+    pub fn message(&self, id: MessageId) -> Result<Option<WireMessage>> {
+        self.db.get_message_wire_by_id(id)
     }
 
     pub fn list_contacts(&self, account_id: Option<&AccountId>) -> Result<Vec<WireContact>> {

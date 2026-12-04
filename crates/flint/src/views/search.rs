@@ -12,6 +12,7 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use crate::zoom::px;
+use std::rc::Rc;
 use std::time::Duration;
 
 const MIN_QUERY: usize = 2;
@@ -23,7 +24,8 @@ pub struct SearchState {
     pub input: Entity<InputState>,
     /// The typed value once typing pauses
     pub settled: String,
-    pub results: Vec<SearchResult>,
+    /// Shared with each render, which takes a reference count
+    pub results: Rc<[SearchResult]>,
     pub selected: usize,
     pub loading: bool,
     /// The results list; its children are the "Conversations" label, then one per row
@@ -61,7 +63,7 @@ impl FlintApp {
         self.search = Some(SearchState {
             input,
             settled: String::new(),
-            results: Vec::new(),
+            results: Rc::from([]),
             selected: 0,
             loading: false,
             scroll: ScrollHandle::new(),
@@ -92,7 +94,7 @@ impl FlintApp {
         search.seq += 1;
         let seq = search.seq;
         if query.chars().count() < MIN_QUERY || !connected {
-            search.results.clear();
+            search.results = Rc::from([]);
             search.loading = false;
             cx.notify();
             return;
@@ -110,7 +112,7 @@ impl FlintApp {
                 match result {
                     Ok(results) => {
                         search.selected = search.selected.min(results.len().saturating_sub(1));
-                        search.results = results;
+                        search.results = results.into();
                     }
                     Err(err) => log::error!("search failed: {err:#}"),
                 }
