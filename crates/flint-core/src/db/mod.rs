@@ -358,6 +358,14 @@ impl Db {
         let version: String = c.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
         assert_sqlite_version(&version)?;
         let current = pragma_i64(&c, "user_version")?;
+        // A newer build's store may hold rows or tables this one would
+        // misread or rewrite: refuse it rather than open it
+        if current > SCHEMA_VERSION {
+            bail!(
+                "{} was written by a newer Flint (store version {current}; this build reads up to {SCHEMA_VERSION})",
+                path.display()
+            );
+        }
         // v1 never set user_version, so "existing store" is judged by its tables
         let upgrading = current < SCHEMA_VERSION && has_table(&c, "messages")?;
         let started = Instant::now();
@@ -368,7 +376,6 @@ impl Db {
                 rewrote |= run_migration(v, &tx)?;
             }
             tx.execute_batch(&schema())?;
-            // Never lower the marker: a newer build's store must not look old
             if current < SCHEMA_VERSION {
                 tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             }

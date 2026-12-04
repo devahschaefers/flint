@@ -393,10 +393,12 @@ fn refuses_an_sqlite_older_than_3_43() {
 }
 
 #[test]
-fn never_lowers_a_newer_user_version() {
-    let mut t = fresh();
+fn refuses_a_store_from_a_newer_build() {
+    let t = fresh();
     Connection::open(t.path()).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
-    t.reopen();
+    let e = Store::open_with(&t.path(), t.clock.clone(), Arc::new(PlainSecrets)).err().expect("refused");
+    assert!(e.to_string().contains("newer Flint"), "{e}");
+    // Left exactly as it was
     assert_eq!(pragma(&t.path(), "user_version"), 99);
 }
 

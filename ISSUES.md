@@ -163,9 +163,24 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   message (about 200 bytes each) before the list fills; on iCloud-sized mailboxes that may
   take a minute with nothing visible yet. Page the first scan newest-first.
   `crates/flint-core/src/imap/mod.rs` (`ensure_anchored`).
+- **Medium** — A Gmail message that comes back without a thread id is stored with
+  `thread_id = ''` (`parse_message` uses `unwrap_or_default()`), and `thread_key` is
+  `COALESCE(thread_id, message_id_hdr)`, which only skips NULL. Every such message of an
+  account then shares the thread key `''` and shows as one conversation. Fixing it means
+  storing NULL (and repairing existing `''` rows), so it waits for the schema work.
+  `crates/flint-core/src/google/gmail.rs` (`parse_message`).
+- **Low** — A new message (not a reply) is keyed by its Message-ID until Gmail gives it a
+  thread: the send and the draft push then write Gmail's thread id, so the conversation's
+  `thread_key` changes under it. A `ThreadRef` held for it meanwhile (an open thread view,
+  a hidden row, a saved reply draft) goes stale and finds nothing.
+  `crates/flint-core/src/outbox.rs` (`run_send`, `run_draft_put`).
 
 ## Fixed
 
+- ~~**Medium** — `Db::open` opened a store whose `user_version` was newer than the build's
+  `SCHEMA_VERSION`, running this build's schema block over it and reading rows it may not
+  understand.~~ It now refuses such a store with an error and leaves the file alone.
+  (this branch)
 - ~~**Medium** — GPUI app: "Mark all done" on the top date section of a big inbox blanked
   the list for a moment. Only part of that section was loaded, so hiding it left nothing,
   and reloads and page loads meanwhile fetched only rows that then hid.~~ The rows after
