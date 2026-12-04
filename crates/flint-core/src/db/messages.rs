@@ -329,6 +329,7 @@ impl MessageRow {
             .or_else(|| self.message_id_hdr.as_ref().map(MsgIdHeader::as_thread_key))
             .unwrap_or_else(|| ThreadKey::from(format!("row:{}", self.gmail_id.as_deref().unwrap_or("null"))));
         WireMessage {
+            id: self.id,
             body_text: decode_or_log(self.body_text.as_ref(), &self.body_codec).unwrap_or_default(),
             body_html: decode_or_log(self.body_html.as_ref(), &self.body_codec),
             account_id: self.account_id,

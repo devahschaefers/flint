@@ -10,6 +10,7 @@ anyhow.workspace = true
 log.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }
 zstd = "0.13"
+nohash-hasher = "0.2"
 regex = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "macros", "io-util"] }
 futures = "0.3"

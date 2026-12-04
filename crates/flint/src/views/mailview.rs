@@ -22,14 +22,13 @@ use crate::app::*;
 use crate::attachments::MessageParts;
 use crate::theme::*;
 use crate::zoom::px;
-use flint_core::{ThreadRef, WireMessage};
+use flint_core::{MessageId, MessageMap, ThreadRef, WireMessage};
 use flint_html::select::{Edge, Hover, Rect, Selected, Unit};
 use flint_html::{Appearance, HtmlWorker, RenderOptions, PAPER_GROUND};
 use gpui_kit::base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -46,7 +45,7 @@ const WARM_THREADS: usize = 4;
 pub struct WarmThread {
     pub thread_ref: ThreadRef,
     pub messages: Vec<WireMessage>,
-    pub html: HashMap<String, HtmlBody>,
+    pub html: MessageMap<HtmlBody>,
 }
 
 /// What a body was (or is being) rendered at
@@ -183,7 +182,7 @@ impl FlintApp {
     }
 
     /// Kick a render when the body is missing or stale for `target`
-    fn ensure_html(&mut self, key: &str, target: Target, cx: &mut Context<Self>) {
+    fn ensure_html(&mut self, key: MessageId, target: Target, cx: &mut Context<Self>) {
         let worker = self.html.clone();
         let engine = self.engine.clone();
         let Some(body) = self.html_body_mut(key) else { return };
@@ -193,7 +192,6 @@ impl FlintApp {
         body.in_flight = Some(target);
         body.stale = false;
         let (doc_id, html) = (body.doc_id, body.html.clone());
-        let key = key.to_string();
         let misses = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let fetch = target.allow_images.then(|| crate::images::fetcher(misses.clone()));
         let message_parts = body.parts.clone();
@@ -209,7 +207,7 @@ impl FlintApp {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                let Some(body) = this.html_body_mut(&key) else { return };
+                let Some(body) = this.html_body_mut(key) else { return };
                 body.in_flight = None;
                 match result {
                     Ok((Some(image), height, content_width, paper, lines)) => {
@@ -237,10 +235,10 @@ impl FlintApp {
             let missed_parts: Vec<String> = part_misses.lock().unwrap().drain().collect();
             if let (Some(p), false) = (message_parts, missed_parts.is_empty()) {
                 let fetched = cx.background_spawn(async move { crate::attachments::download_inline(&engine, &p, &missed_parts) });
-                let (this, key) = (this.clone(), key.clone());
+                let this = this.clone();
                 cx.spawn(async move |cx| {
                     if fetched.await {
-                        this.update(cx, |this, cx| this.images_landed(&key, cx)).ok();
+                        this.update(cx, |this, cx| this.images_landed(key, cx)).ok();
                     }
                 })
                 .detach();
@@ -255,7 +253,7 @@ impl FlintApp {
 
     /// Images a body went without have landed: render it again (now, if it
     /// is laid out ahead off screen; otherwise when it is next drawn)
-    fn images_landed(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    fn images_landed(&mut self, key: MessageId, cx: &mut Context<Self>) -> bool {
         let Some(body) = self.html_body_mut(key) else { return false };
         body.stale = true;
         let target = body.shown.or(body.in_flight);
@@ -272,7 +270,7 @@ impl FlintApp {
     /// they land: the first of a burst plus whatever follows within a short
     /// wait, so a message fills in over a few renders rather than one per
     /// image or one after the slowest
-    async fn await_images(this: WeakEntity<Self>, key: String, urls: Vec<String>, cx: &mut AsyncApp) {
+    async fn await_images(this: WeakEntity<Self>, key: MessageId, urls: Vec<String>, cx: &mut AsyncApp) {
         use futures::{FutureExt, StreamExt};
         const BATCH: std::time::Duration = std::time::Duration::from_millis(120);
         let mut landed = crate::images::fetch(urls);
@@ -287,7 +285,7 @@ impl FlintApp {
             }
             // Off screen (warmed from the list): nothing will draw it, so it
             // renders again now, ready for when it opens
-            let alive = this.update(cx, |this, cx| this.images_landed(&key, cx)).unwrap_or(false);
+            let alive = this.update(cx, |this, cx| this.images_landed(key, cx)).unwrap_or(false);
             if closed || !alive {
                 return;
             }
@@ -339,7 +337,7 @@ impl FlintApp {
             self.warm.push(w);
             return;
         }
-        self.warm.push(WarmThread { thread_ref: r.clone(), messages: Vec::new(), html: HashMap::new() });
+        self.warm.push(WarmThread { thread_ref: r.clone(), messages: Vec::new(), html: MessageMap::default() });
         while self.warm.len() > WARM_THREADS {
             let old = self.warm.remove(0);
             release(&self.html, old.html.values().map(|b| b.doc_id));
@@ -356,14 +354,14 @@ impl FlintApp {
                 let mut keys = Vec::new();
                 for m in messages.iter().skip(n.saturating_sub(2)) {
                     if let Some(html) = &m.body_html {
-                        let key = crate::views::thread::message_key(m);
-                        w.html.entry(key.clone()).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
+                        let key = m.id;
+                        w.html.entry(key).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
                         keys.push(key);
                     }
                 }
                 w.messages = messages;
                 for key in keys {
-                    this.ensure_html(&key, target, cx);
+                    this.ensure_html(key, target, cx);
                 }
             },
         );
@@ -375,15 +373,15 @@ impl FlintApp {
         Some(self.warm.remove(i))
     }
 
-    fn is_warm(&self, key: &str) -> bool {
-        let on_screen = matches!(&self.page, PageState::Thread(t) if t.html.contains_key(key));
-        !on_screen && self.warm.iter().any(|w| w.html.contains_key(key))
+    fn is_warm(&self, key: MessageId) -> bool {
+        let on_screen = matches!(&self.page, PageState::Thread(t) if t.html.contains_key(&key));
+        !on_screen && self.warm.iter().any(|w| w.html.contains_key(&key))
     }
 
     /// The rendered body, or None while its first render is in flight (the
     /// caller shows the plain text meanwhile). `order` places it among the
     /// thread's messages for a selection that runs across them.
-    pub fn html_body(&mut self, key: &str, order: u64, allow_images: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn html_body(&mut self, key: MessageId, order: u64, allow_images: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let width = self.body_width(window);
         let zoom = crate::zoom::zoom();
         let target = self.target_now(allow_images, window);

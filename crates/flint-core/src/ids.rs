@@ -214,6 +214,14 @@ row_id!(
     OpId
 );
 
+impl nohash_hasher::IsEnabled for MessageId {}
+impl nohash_hasher::IsEnabled for OpId {}
+
+/// A map keyed by message, hashing the row id as itself
+pub type MessageMap<V> = std::collections::HashMap<MessageId, V, nohash_hasher::BuildNoHashHasher<MessageId>>;
+/// A set of messages, hashing the row id as itself
+pub type MessageSet = std::collections::HashSet<MessageId, nohash_hasher::BuildNoHashHasher<MessageId>>;
+
 impl MsgIdHeader {
     /// The key of a conversation Gmail has not threaded, which is the
     /// Message-ID it started with (sharing this header's text)
@@ -249,6 +257,15 @@ mod tests {
         assert_eq!(as_text, "<a@b>");
         assert_eq!(serde_json::to_string(&vec![id.clone()]).unwrap(), r#"["<a@b>"]"#);
         assert_eq!(serde_json::from_str::<Vec<MsgIdHeader>>(r#"["<a@b>"]"#).unwrap(), vec![id]);
+    }
+
+    #[test]
+    fn message_maps_hash_the_row_id() {
+        let mut m: MessageMap<&str> = MessageMap::default();
+        m.insert(MessageId::new(7), "seven");
+        assert_eq!(m.get(&MessageId::new(7)), Some(&"seven"));
+        let s: MessageSet = [MessageId::new(1), MessageId::new(2)].into_iter().collect();
+        assert!(s.contains(&MessageId::new(2)) && !s.contains(&MessageId::new(3)));
     }
 
     #[test]

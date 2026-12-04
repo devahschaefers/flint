@@ -379,6 +379,7 @@ mod tests {
     #[test]
     fn only_messages_with_content_ids_get_a_parts_source() {
         let mut m = WireMessage {
+            id: flint_core::MessageId::new(1),
             account_id: "a".into(),
             gmail_id: Some("g".into()),
             thread_id: None,
