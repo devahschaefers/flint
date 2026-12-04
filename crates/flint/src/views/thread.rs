@@ -326,7 +326,7 @@ impl FlintApp {
         let body: Option<AnyElement> = match &m.body_html {
             Some(html) => {
                 if let Some(t) = self.thread_mut() {
-                    t.html.entry(key).or_insert_with(|| HtmlBody::new(html)).set_parts(MessageParts::of(m));
+                    t.html.entry(key).or_insert_with(|| HtmlBody::new(html.clone())).set_parts(MessageParts::of(m));
                 }
                 let rendered = self.html_body(key, selection_order(i), true, window, cx);
                 let failed = self.thread().and_then(|t| t.html.get(&key)).is_some_and(|b| b.failed());

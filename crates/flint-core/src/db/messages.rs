@@ -14,6 +14,7 @@ use anyhow::Result;
 use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension};
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// 'missing': metadata-only row whose bodies are still to be fetched
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -331,7 +332,7 @@ impl MessageRow {
         WireMessage {
             id: self.id,
             body_text: decode_or_log(self.body_text.as_ref(), &self.body_codec).unwrap_or_default(),
-            body_html: decode_or_log(self.body_html.as_ref(), &self.body_codec),
+            body_html: decode_or_log(self.body_html.as_ref(), &self.body_codec).map(Arc::from),
             account_id: self.account_id,
             gmail_id: self.gmail_id,
             thread_id: self.thread_id,
