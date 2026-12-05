@@ -23,10 +23,17 @@ Run it again after each change: the running Flint quits only once the new build 
 Settings shows the commit a build came from. A bundled Flint logs to
 `~/Library/Logs/Flint/flint.log` (the run before is `flint.previous.log`).
 
-macOS ties keychain access to the app's signature. With an "Apple Development" certificate
-in your keychain (free: sign in with an Apple ID in Xcode > Settings > Accounts, then
-Manage Certificates > +), `script/app` signs with it and "Always Allow" sticks across
-rebuilds; without one, every rebuild asks for Flint's keychain item again.
+Use `script/app --bundle-only --auto-sign` to check signing in
+`target/release/Flint.app` without installing, quitting, or opening Flint. Omit
+`--auto-sign` for a bundle that defaults to ad hoc and does not prompt for a key.
+
+Automatic signing checks `FLINT_SIGN_IDENTITY`, a valid Apple Development
+identity, the Devah Local Code Signing fallback shared with Markify, then ad hoc.
+Use Apple Development to give macOS a stable Team ID for Keychain grants across
+rebuilds. The self-signed fallback stabilizes the designated requirement but
+does not supply a Team ID.
+
+For certificate setup and private key access, see the [Markify signing guide](https://github.com/devahschaefers/markify/blob/main/docs/macos-signing.md).
 
 ## Development
 

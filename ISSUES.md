@@ -110,7 +110,9 @@ note the commit; don't delete it. Features and ideas live in TODO.md, not here.
   fetched as you near the bottom) rather than a virtualized list; long scroll sessions grow
   the frame cost. `crates/flint/src/views/list.rs`.
 - **Low** — GPUI app: an unsigned dev build changes code signature on every rebuild, so
-  macOS asks again for access to the "flint Safe Storage" keychain item after each build.
+  macOS asks again for access to the "flint Safe Storage" keychain item after each build. Use an
+  Apple Development identity for a stable Team ID. The local fallback only proves a
+  stable designated requirement and does not rule out prompts for hash-based partitions.
 - **Low** — GPUI app: the CSS spinner, enter/fade transitions and the drag-region cursor are
   not reproduced (a static ring marks in-flight sends). `crates/flint/src/views/widgets.rs`.
 - **Medium** — Schema migrations run synchronously in `Store::open` before any window is shown:
