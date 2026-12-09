@@ -1,5 +1,8 @@
 # Flint
 
+> **Archived.** Flint is now developed in [Kiln](https://github.com/devahschaefers/kiln), under
+> `apps/flint`. This repository is read-only and kept for its history.
+
 A native desktop email client for Gmail and iCloud Mail, written in Rust with
 [GPUI](https://www.gpui.rs/). Your mail lives in a local SQLite database at
 `~/Library/Application Support/flint/mail.db`. Attachments are downloaded only when you
